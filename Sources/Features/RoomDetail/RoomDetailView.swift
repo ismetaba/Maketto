@@ -11,7 +11,15 @@ struct RoomDetailView: View {
     enum PlanMode: String, CaseIterable { case twoD = "2D", threeD = "3D" }
     @State private var planMode: PlanMode = .twoD
     @State private var camera = PlanCamera()
-    @State private var showVisualizeSoon = false
+    @State private var showRender = false
+    @State private var showVersions = false
+    @State private var showCatalog = false
+    @State private var resizing: PlacedFurniture?
+    @State private var showLength = false
+    @State private var lengthText = ""
+    @State private var lengthRejected = false
+    /// Objects RoomPlan detected during the scan (existing furniture).
+    @State private var showDetected = false
     @State private var editable: EditableRoom?        // non-nil = edit mode
     @State private var editTool: PlanTool = .move
     @State private var showDiscard = false
@@ -19,25 +27,48 @@ struct RoomDetailView: View {
     @State private var showRename = false
     @State private var renameText = ""
 
-    private var room: RoomModel? { store.roomModel(for: roomID) }
     private var isEditing: Bool { editable != nil }
 
     var body: some View {
-        let room = room
+        let layout = store.layout(for: roomID)
         ZStack {
             Brand.surface.ignoresSafeArea()
-            if let room {
-                editor(room: room)
+            if let layout {
+                editor(layout)
             } else {
                 ContentUnavailableView("Oda bulunamadı", systemImage: "exclamationmark.triangle")
             }
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
-        .alert("Görselleştirme yakında", isPresented: $showVisualizeSoon) {
+        .sheet(isPresented: $showRender) { RenderSheet(roomID: roomID) }
+        .sheet(isPresented: $showVersions) { VersionsSheet(roomID: roomID) }
+        .sheet(isPresented: $showCatalog) {
+            FurnitureCatalogSheet { name, kind, size, catalogID in
+                place(name: name, kind: kind, size: size, catalogID: catalogID)
+            }
+        }
+        .sheet(item: $resizing) { item in
+            PlacedFurnitureForm(item: item) { name, size in
+                editable?.updateFurniture(item.id) {
+                    $0.name = name
+                    $0.width = size.width
+                    $0.depth = size.depth
+                    $0.height = size.height
+                }
+            }
+        }
+        .alert("Duvar Uzunluğu", isPresented: $showLength) {
+            TextField("Uzunluk (cm)", text: $lengthText).keyboardType(.decimalPad)
+            Button("Uygula", action: applyLength)
+            Button("Vazgeç", role: .cancel) {}
+        } message: {
+            Text("Santimetre olarak yazın. Bitişik duvarlar buna göre kayar.")
+        }
+        .alert("Bu uzunluk uygulanamadı", isPresented: $lengthRejected) {
             Button("Tamam", role: .cancel) {}
         } message: {
-            Text("Yapay zekâ ile fotogerçekçi oda görselleri bir sonraki sürümde gelecek.")
+            Text("20 cm ile 50 m arasında, odayı ters çevirmeyecek bir değer girin.")
         }
         .alert("Kaydedilemedi", isPresented: $saveFailed) {
             Button("Tamam", role: .cancel) {}
@@ -59,13 +90,13 @@ struct RoomDetailView: View {
     // MARK: - Layout
 
     @ViewBuilder
-    private func editor(room: RoomModel) -> some View {
+    private func editor(_ layout: VersionSnapshot) -> some View {
         ZStack {
-            canvas(room: room)
+            canvas(layout)
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                topBar(room: room)
+                topBar(layout)
                 // Controls live in the free region between the bars so they
                 // can never collide with the docks or the FAB.
                 Spacer()
@@ -78,18 +109,29 @@ struct RoomDetailView: View {
                     }
                 if isEditing {
                     VStack(spacing: 10) {
-                        editHint
+                        editPanel
                         editDock
                     }
                     .padding(.bottom, 14)
                 } else {
                     VStack(spacing: 12) {
-                        HStack {
+                        HStack(alignment: .bottom) {
                             Spacer()
-                            VisualizeFAB { showVisualizeSoon = true }
+                            VStack(spacing: 12) {
+                                Button { enterEdit(.furnish); showCatalog = true } label: {
+                                    Image(systemName: "sofa")
+                                        .font(.system(size: 19, weight: .semibold))
+                                        .foregroundStyle(Brand.textPrimary)
+                                        .frame(width: 56, height: 56)
+                                        .background(Brand.card, in: Circle())
+                                        .overlay(Circle().strokeBorder(Brand.hairline, lineWidth: 1))
+                                }
+                                .accessibilityLabel("Eşya ekle")
+                                VisualizeFAB { showRender = true }
+                            }
                         }
                         .padding(.horizontal, 18)
-                        viewDock(room: room)
+                        viewDock(layout)
                     }
                     .padding(.bottom, 14)
                 }
@@ -101,36 +143,30 @@ struct RoomDetailView: View {
     /// + top bar above, docks + home indicator below) — keeps the measurement
     /// pill clamped into the visible map.
     private var chromeInsets: EdgeInsets {
-        EdgeInsets(top: 112, leading: 10, bottom: 150, trailing: 10)
+        EdgeInsets(top: 112, leading: 10, bottom: 200, trailing: 10)
     }
 
     @ViewBuilder
-    private func canvas(room: RoomModel) -> some View {
+    private func canvas(_ layout: VersionSnapshot) -> some View {
         if let editable {
-            FloorPlanView(room: room, camera: camera, chromeInsets: chromeInsets,
-                          editing: editable, editTool: editTool)
+            FloorPlanView(room: layout.room, showFurniture: showDetected, camera: camera,
+                          chromeInsets: chromeInsets, editing: editable, editTool: editTool)
         } else {
             switch planMode {
             case .twoD:
-                FloorPlanView(room: room, camera: camera, chromeInsets: chromeInsets)
+                FloorPlanView(room: layout.room, furniture: layout.furniture,
+                              showFurniture: showDetected, camera: camera, chromeInsets: chromeInsets)
             case .threeD:
-                // The URL lookup stats the disk, so resolve it only when 3D shows.
-                if let modelURL = store.modelURL(for: roomID) {
-                    USDZSceneView(url: modelURL)
-                } else {
-                    ZStack {
-                        Brand.surface
-                        ContentUnavailableView("3D model yok", systemImage: "cube")
-                    }
-                }
+                Room3DView(content: SceneContent(rooms: [layout.room], furniture: layout.furniture))
             }
         }
     }
 
     // MARK: - Top bar
 
-    private func topBar(room: RoomModel) -> some View {
-        HStack(spacing: 8) {
+    private func topBar(_ layout: VersionSnapshot) -> some View {
+        let room = layout.room
+        return HStack(spacing: 8) {
             if isEditing {
                 CircleIconButton("xmark", accessibilityLabel: "Düzenlemeden çık") { attemptCancel() }
             } else {
@@ -151,12 +187,22 @@ struct RoomDetailView: View {
                         Button { camera.reset() } label: {
                             Label("Plana Sığdır", systemImage: "viewfinder")
                         }
+                        if !room.detectedObjects.isEmpty {
+                            Toggle(isOn: $showDetected) {
+                                Label("Taranan Eşyaları Göster", systemImage: "eye")
+                            }
+                        }
+                        Divider()
+                        ShareLink(item: RoomExport(room: room, furniture: layout.furniture),
+                                  preview: SharePreview("\(room.name).json")) {
+                            Label("Planı Dışa Aktar (JSON)", systemImage: "square.and.arrow.up")
+                        }
                     } label: {
                         CircleIcon(systemName: "ellipsis")
                     }
                     .accessibilityLabel("Oda seçenekleri")
 
-                    CircleIconButton("pencil.and.ruler", accessibilityLabel: "Planı düzenle") { enterEdit() }
+                    CircleIconButton("pencil.and.ruler", accessibilityLabel: "Planı düzenle") { enterEdit(.move) }
                 }
             }
         }
@@ -172,11 +218,19 @@ struct RoomDetailView: View {
                         .foregroundStyle(Brand.textPrimary)
                         .lineLimit(1)
                     if !isEditing {
-                        Text("v\(store.versionCount(for: roomID))")
+                        Button { showVersions = true } label: {
+                            HStack(spacing: 3) {
+                                Text(store.currentVersionBadge(for: roomID)).lineLimit(1)
+                                Image(systemName: "chevron.down").font(.system(size: 8, weight: .heavy))
+                            }
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(Color(hex: 0x453516))
-                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
                             .background(Brand.gold, in: Capsule())
+                            .contentShape(Rectangle().inset(by: -10))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Versiyonlar")
                     }
                 }
             }
@@ -205,15 +259,16 @@ struct RoomDetailView: View {
     // MARK: - Bottom docks
 
     /// View mode: 2D/3D switch + live room stats in one glass dock.
-    private func viewDock(room: RoomModel) -> some View {
-        HStack(spacing: 12) {
+    private func viewDock(_ layout: VersionSnapshot) -> some View {
+        let room = layout.room
+        return HStack(spacing: 12) {
             segment
             Rectangle().fill(Brand.hairline).frame(width: 1, height: 26)
             VStack(alignment: .leading, spacing: 1) {
                 Text(MeasurementFormat.squareMeters(PlanGeometry.area(of: room)))
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(Brand.textPrimary)
-                Text("\(room.walls.count) duvar · \(room.openings.count) açıklık")
+                Text("\(room.walls.count) duvar · \(layout.furniture.count) eşya")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Brand.textSecondary)
             }
@@ -243,24 +298,121 @@ struct RoomDetailView: View {
         }
     }
 
-    /// Edit mode: a one-line hint so the active tool is never a mystery.
+    /// Edit mode: what's selected and what can be done with it, or a hint.
+    @ViewBuilder
+    private var editPanel: some View {
+        if editTool == .furnish, let item = editable?.selectedFurniture {
+            furniturePanel(item)
+        } else if editTool == .move, let wall = editable?.selectedWall {
+            wallPanel(wall)
+        } else {
+            editHint
+        }
+    }
+
+    private func wallPanel(_ wall: Wall) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 1) {
+                Overline("Seçili Duvar", size: 9)
+                Text(MeasurementFormat.metersAndCentimeters(wall.length))
+                    .font(.system(size: 15, weight: .bold)).foregroundStyle(Brand.textPrimary)
+            }
+            Button("Uzunluğu Yaz") {
+                lengthText = MeasurementFormat.centimeterField(wall.length)
+                showLength = true
+            }
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14).frame(height: 38)
+            .background(Brand.clay, in: Capsule())
+        }
+        .padding(.leading, 16).padding([.vertical, .trailing], 10)
+        .glassPanel(cornerRadius: 20)
+    }
+
+    private func furniturePanel(_ item: PlacedFurniture) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                FurnitureThumb(kind: item.kind,
+                               photo: store.catalog.first { $0.id == item.catalogItemID }?.photo)
+                    .frame(width: 44, height: 44)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.name).font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Brand.textPrimary).lineLimit(1)
+                    Text(item.sizeText).font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Brand.textSecondary)
+                }
+                Spacer(minLength: 0)
+                if let editable, !PlanGeometry.outsideRoom([item], editable.flattened()).isEmpty {
+                    Label("Sığmıyor", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12, weight: .bold)).foregroundStyle(Brand.clay)
+                }
+            }
+            HStack(spacing: 2) {
+                dockIcon("rotate.left", label: "15 derece sola döndür", enabled: true) { rotate(item, by: -15) }
+                dockIcon("rotate.right", label: "15 derece sağa döndür", enabled: true) { rotate(item, by: 15) }
+                Button("90°") { rotate(item, by: 90) }
+                    .font(.system(size: 14, weight: .bold)).foregroundStyle(Brand.textPrimary)
+                    .frame(width: 42, height: 38)
+                    .accessibilityLabel("90 derece döndür")
+                if item.kind == .lSofa {
+                    dockIcon("arrow.left.and.right.righttriangle.left.righttriangle.right",
+                             label: "Köşeyi diğer tarafa al", enabled: true) {
+                        editable?.updateFurniture(item.id) { $0.mirrored.toggle() }
+                    }
+                }
+                Spacer(minLength: 0)
+                dockIcon("ruler", label: "Ölçüleri değiştir", enabled: true) { resizing = item }
+                dockIcon("plus.square.on.square", label: "Çoğalt", enabled: true) {
+                    editable?.duplicateFurniture(item.id)
+                }
+                dockIcon("trash", label: "Eşyayı sil", enabled: true) {
+                    withAnimation(.maketto) { editable?.deleteFurniture(item.id) }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: 380)
+        .glassPanel(cornerRadius: 20)
+        .padding(.horizontal, 14)
+    }
+
+    private func rotate(_ item: PlacedFurniture, by degrees: Double) {
+        editable?.updateFurniture(item.id) { $0.rotation += degrees * .pi / 180 }
+        Haptics.selection()
+    }
+
+    /// A one-line hint so the active tool is never a mystery.
     /// (Exhaustive switch — a future tool cannot ship without hint copy.)
     private var editHint: some View {
         let text: String
         switch editTool {
-        case .move: text = "Köşeleri sürükleyerek planı düzeltin"
-        case .delete: text = "Silmek için bir duvara dokunun"
+        case .move: text = "Köşeyi ya da duvarı sürükleyin, ölçü için dokunun"
+        case .furnish: text = "Eşyayı sürükleyin, seçenekler için dokunun"
+        case .delete: text = "Silmek için bir eşyaya ya da duvara dokunun"
         }
-        return Text(text)
-            .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(Brand.textSecondary)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .frostedChip()
+        return HStack(spacing: 8) {
+            Text(text)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Brand.textSecondary)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .frostedChip()
+            if editTool == .furnish {
+                Button { showCatalog = true } label: {
+                    Label("Ekle", systemImage: "plus").font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Brand.clay, in: Capsule())
+                }
+            }
+        }
+        .padding(.horizontal, 12)
     }
 
     private var editDock: some View {
-        HStack(spacing: 4) {
-            toolButton(.move, icon: "hand.draw", label: "Taşı")
+        HStack(spacing: 2) {
+            toolButton(.move, icon: "square.dashed", label: "Duvar")
+            toolButton(.furnish, icon: "sofa", label: "Eşya")
             toolButton(.delete, icon: "trash", label: "Sil")
             Rectangle().fill(Brand.hairline).frame(width: 1, height: 22).padding(.horizontal, 2)
             dockIcon("arrow.uturn.backward", label: "Geri al",
@@ -275,7 +427,10 @@ struct RoomDetailView: View {
     private func toolButton(_ tool: PlanTool, icon: String, label: String) -> some View {
         let on = editTool == tool
         return Button {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) { editTool = tool }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                editTool = tool
+                editable?.selectWall(nil)      // also clears selected furniture
+            }
             Haptics.selection()
         } label: {
             HStack(spacing: 6) {
@@ -283,7 +438,7 @@ struct RoomDetailView: View {
                 Text(label).font(.system(size: 13, weight: .bold))
             }
             .foregroundStyle(on ? .white : Brand.textSecondary)
-            .padding(.vertical, 8).padding(.horizontal, 14)
+            .padding(.vertical, 8).padding(.horizontal, 11)
             .background { if on { Capsule().fill(tool == .delete ? Brand.clay : Brand.evergreen) } }
         }
         .buttonStyle(.plain)
@@ -304,21 +459,39 @@ struct RoomDetailView: View {
 
     // MARK: - Edit lifecycle
 
-    private func enterEdit() {
-        guard let room = store.roomModel(for: roomID) else { return }
+    private func enterEdit(_ tool: PlanTool) {
+        guard let layout = store.layout(for: roomID) else { return }
         planMode = .twoD
-        editTool = .move
+        editTool = tool
         camera.reset()   // always start editing from the fitted plan, handles on-screen
         Haptics.light()
         withAnimation(.maketto) {
-            editable = EditableRoom(room)
+            editable = EditableRoom(layout.room, furniture: layout.furniture)
         }
+    }
+
+    private func place(name: String, kind: FurnitureKind, size: FurnitureSize, catalogID: UUID?) {
+        guard let editable else { return }
+        editable.addFurniture(PlacedFurniture(
+            name: name, kind: kind, center: PlanGeometry.roomCenter(editable.flattened()) ?? Point2D(x: 0, z: 0),
+            width: size.width, depth: size.depth, height: size.height, catalogItemID: catalogID))
+    }
+
+    private func applyLength() {
+        guard let editable, let id = editable.selectedWallID,
+              let meters = MeasurementFormat.parseCentimeters(lengthText),
+              editable.setWallLength(id, to: meters) else {
+            lengthRejected = true
+            return
+        }
+        Haptics.success()
     }
 
     private func save() {
         guard let editable else { return }
         guard editable.isDirty else { closeEditor(); return }
-        if store.saveEditedRoom(id: roomID, editedDisplayRoom: editable.flattened()) {
+        if store.saveEditedRoom(id: roomID, editedDisplayRoom: editable.flattened(),
+                                furniture: editable.furniture) {
             Haptics.success()
             closeEditor()
         } else {

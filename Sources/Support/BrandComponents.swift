@@ -56,7 +56,7 @@ struct Overline: View {
     }
 
     var body: some View {
-        Text(text.uppercased())
+        Text(text.uppercased(with: MeasurementFormat.locale))
             .font(.system(size: size, weight: .bold))
             .tracking(size * 0.16)
             .foregroundStyle(color)

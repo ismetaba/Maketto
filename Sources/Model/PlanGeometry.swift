@@ -398,6 +398,20 @@ enum PlanGeometry {
         return nil
     }
 
+    /// Furniture with a corner outside the room (it doesn't fit where it is).
+    /// Empty when the walls never closed, since "outside" is unknown then.
+    static func outsideRoom(_ items: [PlacedFurniture], _ room: RoomModel) -> Set<UUID> {
+        guard let poly = floorPolygon(room) else { return [] }
+        return Set(items.filter { item in
+            item.footprint.contains { p in
+                // Pull corners in 1 cm so touching the wall line is not "outside".
+                let toCenter = item.center - p
+                let d = toCenter.length
+                return !contains(poly, d > 0.01 ? p + toCenter * (0.01 / d) : p)
+            }
+        }.map(\.id))
+    }
+
     /// Even-odd point-in-polygon test (floor plane) — for tap-a-room hit testing.
     static func contains(_ poly: [Point2D], _ p: Point2D) -> Bool {
         guard poly.count >= 3 else { return false }

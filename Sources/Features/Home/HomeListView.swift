@@ -109,13 +109,13 @@ struct HomeListView: View {
                     .padding(.top, 48)
                 Text("Henüz ev yok")
                     .font(.display(33)).foregroundStyle(Brand.textPrimary).padding(.top, 20)
-                Text("Evinizi birkaç dakikada tarayın; Maketto haritasını çıkarıp odalara bölsün.")
+                Text("Evinizi birkaç dakikada tarayın; Maketto haritasını çıkarsın, odalara siz bölün.")
                     .font(.system(size: 15.5)).foregroundStyle(Brand.textSecondary)
                     .multilineTextAlignment(.center).padding(.horizontal, 44).padding(.top, 10)
 
                 VStack(alignment: .leading, spacing: 14) {
                     step("figure.walk", "Telefonla evi oda oda dolaşın")
-                    step("square.split.bottomrightquarter", "Maketto planı odalara ayırır")
+                    step("scissors", "Haritayı çizgiyle odalara siz bölün")
                     step("pencil.and.ruler", "Haritayı düzenleyin, tasarlayın")
                 }
                 .padding(20)
@@ -134,6 +134,12 @@ struct HomeListView: View {
                 }
                 .buttonStyle(ClayButtonStyle()).padding(.top, 28)
                 Overline("LiDAR · iPhone Pro", color: Brand.textFaint).padding(.top, 16)
+                Button("Örnek evle deneyin") {
+                    if let id = store.addSampleHome() { router.push(.homeDetail(id)) }
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Brand.evergreenAdaptive)
+                .padding(.vertical, 18)
             }
             .frame(maxWidth: .infinity)
         }

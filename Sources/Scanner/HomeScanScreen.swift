@@ -98,7 +98,7 @@ struct HomeScanScreen: View {
                 .opacity(pulse ? 0.35 : 1)
                 .scaleEffect(pulse ? 0.75 : 1.1)
                 .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulse)
-            Text("Tüm evi dolaşın — Maketto odalara böler")
+            Text("Tüm evi tek seferde dolaşın — odalara sonra siz bölersiniz")
                 .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
         }
         .padding(.horizontal, 16).padding(.vertical, 9)
@@ -113,7 +113,7 @@ struct HomeScanScreen: View {
                 ProgressView().controlSize(.large).tint(Brand.clay)
                 Text("Eviniz birleştiriliyor…")
                     .font(.display(26)).foregroundStyle(Brand.textPrimary)
-                Text("Odalar tek bir haritada hizalanıyor.")
+                Text("Ev tek bir haritada hizalanıyor.")
                     .font(.system(size: 15)).foregroundStyle(Brand.textSecondary)
             }
         }

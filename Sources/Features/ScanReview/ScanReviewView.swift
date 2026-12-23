@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// After a whole-home scan: the auto-split rooms on the tinted map, with
-/// default names. Select a room (on the map or via its chip) to rename it and
-/// fix its type; name the home; save.
+/// After a whole-home scan: ONE whole-home plan the user carves into rooms by
+/// hand. Tap "Böl" and draw a line across a room to split it in two (vacuum-map
+/// style); select a room (on the map or via its chip) to rename it and fix its
+/// type; name the home; save.
 struct ScanReviewView: View {
     let modelURLs: [UUID: URL]
     let onSave: ([RoomModel], String) -> Bool
@@ -17,6 +18,12 @@ struct ScanReviewView: View {
     @State private var saveFailed = false
     @State private var showRescanConfirm = false
     @State private var camera = PlanCamera()
+    /// Divider-drawing mode + the snapshots that "Geri Al" pops back to. Each
+    /// snapshot pairs the rooms with their auto-name baseline so undo restores
+    /// BOTH — rebuilding the baseline from the restored names would let a
+    /// user-typed name masquerade as auto and be overwritten on the next edit.
+    @State private var splitMode = false
+    @State private var history: [(rooms: [RoomModel], autoNames: [UUID: String])] = []
 
     init(rooms: [RoomModel], modelURLs: [UUID: URL],
          onSave: @escaping ([RoomModel], String) -> Bool, onRescan: @escaping () -> Void) {
@@ -36,24 +43,36 @@ struct ScanReviewView: View {
         ZStack {
             Brand.surface.ignoresSafeArea()
 
-            WholeHomePlanView(rooms: rooms, selectedRoomID: selectedRoomID, camera: camera) { id in
-                withAnimation(.maketto) { selectedRoomID = id }
-                if id != nil { Haptics.selection() }
-            }
+            WholeHomePlanView(
+                rooms: rooms, selectedRoomID: selectedRoomID, camera: camera,
+                splitMode: splitMode,
+                onSelect: { id in
+                    withAnimation(.maketto) { selectedRoomID = id }
+                    if id != nil { Haptics.selection() }
+                },
+                onSplitLine: { a, b in performSplit(from: a, to: b) }
+            )
             .ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topRow
                 // The controls live between the bars so they can never collide
-                // with the chips/card on short screens.
+                // with the chips/card on short screens. Hidden while drawing a
+                // divider so the whole map stays reachable for the stroke.
                 Spacer()
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .trailing) {
-                        MapControlStack(camera: camera).padding(.trailing, 12)
+                        if !splitMode {
+                            MapControlStack(camera: camera).padding(.trailing, 12)
+                        }
                     }
                 VStack(spacing: 12) {
-                    chipsRow
-                    bottomCard
+                    if splitMode {
+                        splitBar
+                    } else {
+                        chipsRow
+                        bottomCard
+                    }
                 }
                 .frame(maxWidth: 468)   // don't stretch edge-to-edge on iPad
                 .padding(.bottom, 6)
@@ -77,7 +96,7 @@ struct ScanReviewView: View {
 
     // MARK: - Pieces
 
-    /// Rescan on the left, scan summary centred, ghost slot balancing the row.
+    /// Rescan on the left, scan summary centred, split toggle on the right.
     private var topRow: some View {
         HStack(spacing: 8) {
             CircleIconButton("arrow.counterclockwise", accessibilityLabel: "Yeniden tara") {
@@ -86,7 +105,19 @@ struct ScanReviewView: View {
             Spacer()
             summaryPill
             Spacer()
-            Color.clear.frame(width: 40, height: 40)
+            if splitMode {
+                CircleIconButton("checkmark", dark: true, accessibilityLabel: "Bölmeyi bitir") {
+                    withAnimation(.maketto) { splitMode = false }
+                }
+            } else {
+                CircleIconButton("scissors", accessibilityLabel: "Odaları böl") {
+                    withAnimation(.maketto) {
+                        selectedRoomID = nil
+                        splitMode = true
+                    }
+                    Haptics.light()
+                }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
@@ -149,6 +180,101 @@ struct ScanReviewView: View {
         .padding(18)
         .glassPanel(cornerRadius: 26)
         .padding(.horizontal, 14)
+    }
+
+    /// Split-mode dock: the how-to hint plus an undo for the last cut.
+    private var splitBar: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "scissors")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(Brand.clay)
+            Text("Bir odanın üzerine çizgi çizerek ikiye bölün")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(Brand.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                undoSplit()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(history.isEmpty ? Brand.textSecondary.opacity(0.35) : Brand.textPrimary)
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+            .disabled(history.isEmpty)
+            .accessibilityLabel("Son bölmeyi geri al")
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .glassPanel(cornerRadius: 22)
+        .padding(.horizontal, 14)
+    }
+
+    // MARK: - Splitting
+
+    /// Cut the room the stroke lands on into two, re-number names, and remember
+    /// the pre-split state for undo. A stroke that fails to separate any room is
+    /// a no-op (the user simply redraws).
+    private func performSplit(from a: Point2D, to b: Point2D) {
+        guard let (idx, halves) = splitTarget(from: a, to: b) else { return }
+        history.append((rooms, autoNames))
+
+        // Names the user has personally typed must survive re-numbering.
+        let custom: [UUID: String] = Dictionary(uniqueKeysWithValues:
+            rooms.compactMap { r in
+                guard let auto = autoNames[r.id], r.name != auto, !r.name.isEmpty else { return nil }
+                return (r.id, r.name)
+            })
+
+        var next = rooms
+        next.remove(at: idx)
+        next.insert(contentsOf: halves, at: idx)
+
+        // Fresh defaults number the new halves against the set; user-typed names
+        // are then restored, and become the auto baseline for kind refreshes.
+        let defaults = RoomNaming.assignNames(next)
+        rooms = defaults.map { r in
+            var r = r
+            if let name = custom[r.id] { r.name = name }
+            return r
+        }
+        autoNames = Dictionary(uniqueKeysWithValues: defaults.map { ($0.id, $0.name) })
+        selectedRoomID = nil
+        Haptics.success()
+    }
+
+    /// The room the divider cuts and the two halves it yields: the smallest room
+    /// whose footprint actually holds the stroke midpoint AND that the line
+    /// separates into two. A stroke that lands on no room — or on one the cut
+    /// can't split — is a no-op; we never fall through to a room the user never
+    /// drew across (the split classifies by the INFINITE line, so without this
+    /// guard a stray stroke would silently slice a distant room the line grazes).
+    private func splitTarget(from a: Point2D, to b: Point2D) -> (index: Int, halves: [RoomModel])? {
+        let mid = a.midpoint(to: b)
+        let candidates = rooms.indices
+            .filter { roomContains(rooms[$0], mid) }
+            .sorted { PlanGeometry.area(of: rooms[$0]) < PlanGeometry.area(of: rooms[$1]) }
+        for i in candidates {
+            if let halves = RoomSplitter.split(rooms[i], from: a, to: b) { return (i, halves) }
+        }
+        return nil
+    }
+
+    /// Whether a world point lands on a room: its floor polygon when the walls
+    /// close, else its bounding box (with a little slop) for soup rooms that
+    /// never form one — the same resolution tap-selection uses.
+    private func roomContains(_ room: RoomModel, _ p: Point2D) -> Bool {
+        if let poly = PlanGeometry.floorPolygon(room) { return PlanGeometry.contains(poly, p) }
+        guard let b = PlanGeometry.worldBounds(room) else { return false }
+        return b.insetBy(dx: -0.4, dy: -0.4).contains(CGPoint(x: p.x, y: p.z))
+    }
+
+    private func undoSplit() {
+        guard let prev = history.popLast() else { return }
+        withAnimation(.maketto) { rooms = prev.rooms }
+        autoNames = prev.autoNames
+        selectedRoomID = nil
+        Haptics.selection()
     }
 
     private func roomName(_ idx: Int) -> Binding<String> {

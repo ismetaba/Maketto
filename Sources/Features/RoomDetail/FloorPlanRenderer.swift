@@ -105,6 +105,52 @@ enum FloorPlanRenderer {
         }
     }
 
+    /// Placed furniture, true to scale. Rugs go down first; names appear once a
+    /// piece is big enough on screen to hold them.
+    static func drawFurniture(_ items: [PlacedFurniture], selected: UUID? = nil,
+                              outside: Set<UUID> = [], labels: Bool = true,
+                              into context: GraphicsContext, t: PlanGeometry.Transform) {
+        let fill = Color(light: Color(hex: 0xEADFC6), dark: Color(hex: 0x5A4C2C))
+        let line = Color(light: Color(hex: 0xA8853C), dark: Color(hex: 0xC8A862))
+        let accent = Color(light: Brand.clay, dark: Color(hex: 0xE0B68F))
+        for item in items.filter({ $0.kind == .rug }) + items.filter({ $0.kind != .rug }) {
+            let isSelected = item.id == selected
+            let warn = outside.contains(item.id)
+            var path = Path()
+            path.addLines(item.footprint.map { t.apply($0) })
+            path.closeSubpath()
+            let isRug = item.kind == .rug
+            context.fill(path, with: .color(isSelected ? accent.opacity(0.35)
+                                            : fill.opacity(isRug ? 0.45 : 1)))
+            let dash: [CGFloat] = warn ? [5, 4] : isRug ? [3, 3] : []
+            context.stroke(path, with: .color(isSelected || warn ? accent : line),
+                           style: StrokeStyle(lineWidth: isSelected ? 2.5 : 1.5,
+                                              lineJoin: .round, dash: dash))
+
+            // A line along the back edge shows which way the piece faces.
+            if !isRug, item.kind != .plant, item.kind != .lamp {
+                let hw = item.width / 2, z = -item.depth / 2 + min(0.14, item.depth * 0.2)
+                var back = Path()
+                back.move(to: t.apply(item.toWorld(-hw, z)))
+                back.addLine(to: t.apply(item.toWorld(hw, z)))
+                context.stroke(back, with: .color((isSelected ? accent : line).opacity(0.6)),
+                               style: StrokeStyle(lineWidth: 1))
+            }
+
+            guard labels else { continue }
+            let text = context.resolve(Text(item.name).font(.system(size: 10, weight: .semibold))
+                .foregroundColor(Brand.textPrimary))
+            let size = text.measure(in: CGSize(width: 200, height: 40))
+            let box = path.boundingRect
+            // The middle of an L sofa is floor; label its long run instead.
+            let anchor = item.kind == .lSofa
+                ? item.toWorld(0, -item.depth / 2 + item.lSeatDepth / 2) : item.center
+            if size.width + 6 < box.width, size.height + 4 < box.height {
+                context.draw(text, at: t.apply(anchor), anchor: .center)
+            }
+        }
+    }
+
     private static func drawObject(_ context: GraphicsContext, obj: DetectedObject,
                                    t: PlanGeometry.Transform) {
         let corners = PlanGeometry.footprintCorners(obj).map { t.apply($0) }

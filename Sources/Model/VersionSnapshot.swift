@@ -1,15 +1,16 @@
 import Foundation
 
 /// Immutable snapshot persisted (JSON-encoded) into `Version.payload`.
-/// Editing always produces a NEW snapshot/version; stored bytes are never mutated.
+/// Editing the layout always produces a NEW snapshot/version. The one thing added
+/// in place is `renders`: images made FROM a layout belong to that same version.
 struct VersionSnapshot: Codable, Hashable, Sendable {
     /// Bumped when the Codable shape changes; lets us migrate inside the
     /// Codable layer without a SwiftData schema migration.
     var schemaVersion: Int
     var room: RoomModel
-    /// Populated by the furniture-placement milestone. Empty today.
+    /// Furniture the user placed, in the same frame as `room`.
     var furniture: [PlacedFurniture]
-    /// Populated by the Gemini render milestone. Empty today.
+    /// AI renders made from this layout.
     var renders: [RenderImageRef]
     /// Filename of the exported RoomPlan USDZ model in the app's models
     /// directory (nil if export failed or none captured).
@@ -30,34 +31,6 @@ struct VersionSnapshot: Codable, Hashable, Sendable {
     }
 
     static let currentSchemaVersion = 1
-}
-
-/// Placeholder for the furniture-placement milestone. Forward-valid default ([]).
-struct PlacedFurniture: Codable, Hashable, Identifiable, Sendable {
-    let id: UUID
-    var name: String
-    /// Footprint center on the floor plane, meters.
-    var center: Point2D
-    var width: Double
-    var depth: Double
-    /// Yaw in radians.
-    var rotation: Double
-
-    init(
-        id: UUID = UUID(),
-        name: String,
-        center: Point2D,
-        width: Double,
-        depth: Double,
-        rotation: Double = 0
-    ) {
-        self.id = id
-        self.name = name
-        self.center = center
-        self.width = width
-        self.depth = depth
-        self.rotation = rotation
-    }
 }
 
 /// Reference to a generated render image stored on disk (Gemini milestone).

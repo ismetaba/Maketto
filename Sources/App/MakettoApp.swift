@@ -8,11 +8,12 @@ struct MakettoApp: App {
     @State private var roomStore: RoomStore
 
     init() {
-        let schema = Schema(versionedSchema: SchemaV1.self)
+        let schema = Schema(versionedSchema: SchemaV2.self)
         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
         let container: ModelContainer
         do {
-            container = try ModelContainer(for: schema, configurations: [configuration])
+            container = try ModelContainer(for: schema, migrationPlan: MakettoMigrationPlan.self,
+                                           configurations: [configuration])
         } catch {
             fatalError("Failed to create ModelContainer: \(error)")
         }

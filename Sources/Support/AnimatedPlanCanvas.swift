@@ -13,7 +13,7 @@ struct AnimatedPlanCanvas: View, Animatable {
     var pan: CGSize
     var draw: (GraphicsContext, CGSize, CGFloat, CGSize) -> Void
 
-    var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
+    nonisolated var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
         get { AnimatablePair(zoom, AnimatablePair(pan.width, pan.height)) }
         set {
             zoom = newValue.first

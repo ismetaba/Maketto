@@ -113,9 +113,11 @@ public struct PlacedRoom: Codable, Hashable, Identifiable, Sendable {
     public var room: RoomModel     // geometry (home-world frame in slice 1)
     public var placement: Pose2D   // R_i -> H ; .identity in slice 1
     public var versionId: UUID?
+    public var furniture: [PlacedFurniture]   // same frame as `room`
 
     public init(id: UUID, name: String, kind: RoomKind?, sortIndex: Int,
-                room: RoomModel, placement: Pose2D = .identity, versionId: UUID? = nil) {
+                room: RoomModel, placement: Pose2D = .identity, versionId: UUID? = nil,
+                furniture: [PlacedFurniture] = []) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -123,6 +125,7 @@ public struct PlacedRoom: Codable, Hashable, Identifiable, Sendable {
         self.room = room
         self.placement = placement
         self.versionId = versionId
+        self.furniture = furniture
     }
 
     /// The room geometry expressed in the home frame.
@@ -156,5 +159,12 @@ public struct HomeModel: Codable, Hashable, Identifiable, Sendable {
     /// Every room's geometry in the shared home frame — feed straight to the plan.
     public var roomsInHomeFrame: [RoomModel] {
         orderedRooms.map(\.roomInHomeFrame)
+    }
+
+    /// Every room's furniture in the shared home frame.
+    public var furnitureInHomeFrame: [PlacedFurniture] {
+        orderedRooms.flatMap { placed in
+            placed.furniture.map { $0.transformed(by: placed.placement) }
+        }
     }
 }

@@ -22,6 +22,20 @@ enum MeasurementFormat {
         "\(meters(value)) · \(centimeters(value))"
     }
 
+    /// Parse a length typed in centimeters ("260", "72,5") into meters.
+    static func parseCentimeters(_ text: String) -> Double? {
+        let clean = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        guard let cm = Double(clean), cm.isFinite, cm > 0 else { return nil }
+        return cm / 100
+    }
+
+    /// "260" / "72,5" — for prefilling a centimeter field.
+    static func centimeterField(_ meters: Double) -> String {
+        let mm = (meters * 1000).rounded()
+        return mm.truncatingRemainder(dividingBy: 10) == 0
+            ? String(Int(mm / 10)) : String(format: "%.1f", locale: locale, mm / 10)
+    }
+
     /// "12,4 m²"
     static func squareMeters(_ value: Double) -> String {
         String(format: "%.1f m²", locale: locale, value)

@@ -7,8 +7,9 @@ import ARKit
 #endif
 
 /// Drives a whole-home scan as ONE continuous capture: the user walks through the
-/// whole home, taps "Bitir" once, and the software splits the result into rooms by
-/// RoomPlan's detected sections. The user fixes names (or anything wrong) in review.
+/// whole home and taps "Bitir" once. The result comes back as a SINGLE whole-home
+/// plan — the user carves it into rooms by hand (drawing divider lines) and names
+/// them in review. Nothing is split automatically.
 @MainActor
 @Observable
 final class HomeScanner {
@@ -52,7 +53,7 @@ final class HomeScanner {
         Task { @MainActor in if case .idle = self.state { self.state = .scanning } }
     }
 
-    /// "Bitir" — stop the single capture and split it into rooms.
+    /// "Bitir" — stop the single capture and hand the whole home to review.
     func finish() {
         guard case .scanning = state else { return }
         state = .processing
@@ -77,8 +78,9 @@ final class HomeScanner {
             do {
                 let captured = try await RoomBuilder(options: [.beautifyObjects])
                     .capturedRoom(from: data)
-                let rooms = HomeGeometry.straightened(RoomModelConverter.splitRooms(from: captured))
-                state = .review(RoomNaming.assignNames(rooms))
+                // One whole-home plan — the user splits it into rooms by hand.
+                let whole = RoomModelConverter.makeRoomModel(from: captured, name: "Tüm Ev")
+                state = .review(HomeGeometry.straightened([whole]))
             } catch {
                 state = .failed("Tarama işlenemedi. Lütfen evi yavaşça, tüm odaları kapsayarak tekrar tarayın.")
             }

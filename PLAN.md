@@ -1,6 +1,12 @@
 # iOS Ev Tasarım Uygulaması — Plan
 
-> Durum: **plan aşaması, henüz kod yok.** Xcode evde kurulacak. Cihaz: iPhone 14 Pro Max (LiDAR ✅).
+> Durum: **F0–F8 kodlandı.** Cihaz: iPhone 14 Pro Max (LiDAR ✅).
+>
+> Açık kalan doğrulamalar:
+> - **F1:** duvar ölçüsü farkının mezurayla < ~5 cm olduğu gerçek cihazda ölçülmeli.
+> - **F7:** gerçek Gemini API'siyle denenmedi (anahtar gerekiyor); istemci yalnızca sahte yanıtla test edildi.
+>
+> Bilinen sınır: iki odanın paylaştığı duvar düzenlenince komşu oda güncellenmez.
 
 ## Vizyon / akış
 Evi RoomPlan ile tara → 2D tepeden ölçülü plan → kullanıcı düzeltir → istediği yere ölçülü eşya (örn. L koltuk, fotoğraflı) koyar → native 3D ve/veya Gemini render → odaların versiyonları (her versiyon tam snapshot).
@@ -55,7 +61,7 @@ Ev (Home)
      └─ activeVersionId
 Version = { id, ad, oluşturulma, roomModel, placedFurniture[], generatedImages[] }
 ```
-**Açık karar:** "yeni versiyon ekleyince oda sıfırlanır" → (a) snapshot al + editör boş başlar, mı (b) kopyadan devam mı? Şimdilik (a) snapshot tabanlı varsayılıyor. Kodlamadan önce netleştirilecek.
+**Karar:** ikisi de sunuluyor. Versiyonlar ekranında yeni versiyon ya mevcut yerleşimin kopyasıyla ya da eşyasız odayla başlar. Kaydedilmiş versiyonların yerleşimi değişmez; düzenleme her zaman yeni versiyon oluşturur.
 
 ## "Eve gidince" hazırlık
 - [ ] Xcode (App Store, tam sürüm, ~10+ GB)

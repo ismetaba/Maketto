@@ -29,14 +29,24 @@ final class EditableRoom {
     private(set) var edges: [Edge] = []
     private(set) var openings: [Opening]
     private(set) var detectedObjects: [DetectedObject]
+    private(set) var furniture: [PlacedFurniture]
 
-    private struct Snapshot { var corners: [UUID: Corner]; var edges: [Edge]; var openings: [Opening] }
+    /// Editor selection (at most one of the two is set).
+    private(set) var selectedWallID: UUID?
+    private(set) var selectedFurnitureID: UUID?
+
+    private struct Snapshot {
+        var corners: [UUID: Corner]
+        var edges: [Edge]
+        var openings: [Opening]
+        var furniture: [PlacedFurniture]
+    }
     private let baseline: Snapshot
     private var undoStack: [Snapshot] = []
     private var redoStack: [Snapshot] = []
     private var dragBaseline: Snapshot?
 
-    init(_ room: RoomModel, weld: Double = 0.02) {
+    init(_ room: RoomModel, furniture: [PlacedFurniture] = [], weld: Double = 0.02) {
         roomId = room.id
         name = room.name
         createdAt = room.createdAt
@@ -46,6 +56,7 @@ final class EditableRoom {
         self.weld = weld
         openings = room.openings
         detectedObjects = room.detectedObjects
+        self.furniture = furniture
 
         // Build the corner graph with a LOCAL helper (no instance-method call
         // before all stored properties are initialized).
@@ -65,7 +76,8 @@ final class EditableRoom {
         }
         corners = builtCorners
         edges = builtEdges
-        baseline = Snapshot(corners: builtCorners, edges: builtEdges, openings: room.openings)
+        baseline = Snapshot(corners: builtCorners, edges: builtEdges,
+                            openings: room.openings, furniture: furniture)
     }
 
     // MARK: - Derived
@@ -90,7 +102,8 @@ final class EditableRoom {
     }
 
     var isDirty: Bool {
-        edges != baseline.edges || corners != baseline.corners || openings != baseline.openings
+        edges != baseline.edges || corners != baseline.corners
+            || openings != baseline.openings || furniture != baseline.furniture
     }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
@@ -123,7 +136,10 @@ final class EditableRoom {
     func beginCornerDrag() { dragBaseline = snapshot() }
 
     /// Live move (no undo/snap) — call on every drag change.
-    func dragCorner(_ id: UUID, to p: Point2D) { corners[id]?.p = p }
+    func dragCorner(_ id: UUID, to p: Point2D) {
+        corners[id]?.p = p
+        if let dragBaseline { reprojectOpenings(from: dragBaseline) }
+    }
 
     /// Commit a corner move: snap to grid + weld onto a nearby corner, push undo.
     func endCornerDrag(_ id: UUID, gridStep: Double = 0.05) {
@@ -132,17 +148,225 @@ final class EditableRoom {
         if var c = corners[id] {
             c.p = Point2D(x: (c.p.x / gridStep).rounded() * gridStep,
                           z: (c.p.z / gridStep).rounded() * gridStep)
+            // Straighten: line up with a joined corner that is almost level.
+            for e in edges where e.a == id || e.b == id {
+                guard let n = corners[e.a == id ? e.b : e.a]?.p else { continue }
+                if abs(n.x - c.p.x) < Self.alignReach { c.p.x = n.x }
+                if abs(n.z - c.p.z) < Self.alignReach { c.p.z = n.z }
+            }
             corners[id] = c
             if let other = corner(near: c.p, within: max(weld, gridStep) * 1.5) , other != id {
                 mergeCorner(id, into: other)
             }
         }
+        reprojectOpenings(from: baseline)
         commit(baseline)
+    }
+
+    // MARK: - Walls: drag & exact length
+
+    /// Corners closer than this to level/plumb snap to it, meters.
+    private static let alignReach = 0.08
+    static let minWallLength = 0.2
+    static let maxWallLength = 50.0
+
+    func beginWallDrag() { dragBaseline = snapshot() }
+
+    /// Slide a wall sideways by `delta` measured from the drag start. Adjoining
+    /// walls stretch or shrink, so corners stay joined and square.
+    func dragWall(_ id: UUID, by delta: Point2D, gridStep: Double = 0) {
+        guard let base = dragBaseline, let e = base.edges.first(where: { $0.id == id }),
+              let a = base.corners[e.a]?.p, let b = base.corners[e.b]?.p else { return }
+        let n = FloorGeometry.wallNormal(Wall(start: a, end: b))
+        var amount = delta.dot(n)
+        if gridStep > 0 { amount = (amount / gridStep).rounded() * gridStep }
+        corners = base.corners
+        openings = base.openings
+        move([e.a, e.b], by: n * amount)
+        reprojectOpenings(from: base)
+    }
+
+    func endWallDrag(_ id: UUID, by delta: Point2D) {
+        guard let base = dragBaseline else { return }
+        dragWall(id, by: delta, gridStep: 0.05)
+        dragBaseline = nil
+        // A wall pushed through its neighbours would invert the room.
+        if isBroken(comparedTo: base) {
+            apply(base)
+            return
+        }
+        if corners != base.corners { commit(base) }
+    }
+
+    /// Set a wall's exact length by moving its end corner along the wall; the
+    /// walls standing on that corner move with it so the room stays square.
+    /// Returns false (nothing changed) when the length is out of range.
+    @discardableResult
+    func setWallLength(_ id: UUID, to length: Double) -> Bool {
+        guard (Self.minWallLength...Self.maxWallLength).contains(length),
+              let e = edges.first(where: { $0.id == id }),
+              let a = corners[e.a]?.p, let b = corners[e.b]?.p else { return false }
+        let wall = Wall(start: a, end: b)
+        let base = snapshot()
+        let delta = wall.direction * (length - wall.length)
+        guard delta.length > 1e-6 else { return true }
+        var moving = carried([e.b], along: delta)
+        if moving.contains(e.a) { moving = [e.b] }   // odd shapes: move just the corner
+        shift(moving, by: delta)
+        if isBroken(comparedTo: base) {
+            apply(base)
+            return false
+        }
+        reprojectOpenings(from: base)
+        commit(base)
+        return true
+    }
+
+    /// True when an edit crushed a wall to nothing or turned it back to front.
+    private func isBroken(comparedTo base: Snapshot) -> Bool {
+        edges.contains { e in
+            guard let a = corners[e.a]?.p, let b = corners[e.b]?.p,
+                  let a0 = base.corners[e.a]?.p, let b0 = base.corners[e.b]?.p else { return false }
+            let now = b - a, was = b0 - a0
+            guard was.length >= Self.minWallLength else { return false }
+            return now.length < Self.minWallLength / 2 || now.dot(was) <= 0
+        }
+    }
+
+    private func move(_ seeds: Set<UUID>, by delta: Point2D) {
+        guard delta.length > 1e-9 else { return }
+        shift(carried(seeds, along: delta), by: delta)
+    }
+
+    /// Works on a copy: reading `corners` while writing it in one statement is an
+    /// exclusivity violation on an @Observable property.
+    private func shift(_ ids: Set<UUID>, by delta: Point2D) {
+        var next = corners
+        for id in ids {
+            guard let p = next[id]?.p else { continue }
+            next[id]?.p = p + delta
+        }
+        corners = next
+    }
+
+    /// Corners that travel with `seeds`: everything joined through walls lying
+    /// ACROSS the motion. Walls lying along it absorb the change in length.
+    private func carried(_ seeds: Set<UUID>, along delta: Point2D) -> Set<UUID> {
+        let dir = delta * (1 / delta.length)
+        var moving = seeds
+        var queue = Array(seeds)
+        while let c = queue.popLast() {
+            for e in edges where e.a == c || e.b == c {
+                let other = e.a == c ? e.b : e.a
+                guard !moving.contains(other), let p = corners[c]?.p, let q = corners[other]?.p,
+                      abs(Wall(start: p, end: q).direction.dot(dir)) < 0.5 else { continue }
+                moving.insert(other)
+                queue.append(other)
+            }
+        }
+        return moving
+    }
+
+    /// Doors and windows keep their place in the room (not their distance from
+    /// a corner that moved), clamped so they never hang off the wall.
+    private func reprojectOpenings(from base: Snapshot) {
+        func wall(_ id: UUID, _ edges: [Edge], _ corners: [UUID: Corner]) -> Wall? {
+            guard let e = edges.first(where: { $0.id == id }),
+                  let a = corners[e.a]?.p, let b = corners[e.b]?.p else { return nil }
+            return Wall(start: a, end: b)
+        }
+        openings = base.openings.compactMap { op in
+            guard let now = wall(op.onWallId, edges, corners) else { return nil }
+            guard let was = wall(op.onWallId, base.edges, base.corners),
+                  was.start != now.start || was.end != now.end else { return op }
+            var out = op
+            let along = (was.point(atOffset: op.offset) - now.start).dot(now.direction)
+            let half = min(op.width, now.length) / 2
+            out.offset = min(max(along, half), now.length - half)
+            return out
+        }
+    }
+
+    // MARK: - Selection
+
+    func selectWall(_ id: UUID?) { selectedWallID = id; selectedFurnitureID = nil }
+    func selectFurniture(_ id: UUID?) { selectedFurnitureID = id; selectedWallID = nil }
+
+    var selectedWall: Wall? {
+        selectedWallID.flatMap { id in materializedWalls().first { $0.id == id } }
+    }
+    var selectedFurniture: PlacedFurniture? {
+        selectedFurnitureID.flatMap { id in furniture.first { $0.id == id } }
+    }
+
+    // MARK: - Furniture
+
+    /// Topmost item under a point; rugs only when nothing stands on them.
+    func furniture(at p: Point2D, slop: Double) -> UUID? {
+        let hits = furniture.filter { item in
+            if PlanGeometry.contains(item.footprint, p) { return true }
+            return item.center.distance(to: p) <= slop
+        }
+        return (hits.last { $0.kind != .rug } ?? hits.last)?.id
+    }
+
+    /// Drop a new item near the room's middle and select it.
+    func addFurniture(_ item: PlacedFurniture) {
+        let base = snapshot()
+        var item = item
+        while furniture.contains(where: { $0.center.distance(to: item.center) < 0.1 }) {
+            item.center = item.center + Point2D(x: 0.25, z: 0.25)
+        }
+        furniture.append(item)
+        selectFurniture(item.id)
+        commit(base)
+    }
+
+    func beginFurnitureDrag() { dragBaseline = snapshot() }
+
+    func dragFurniture(_ id: UUID, to center: Point2D) {
+        guard let i = furniture.firstIndex(where: { $0.id == id }),
+              let original = dragBaseline?.furniture.first(where: { $0.id == id }) else { return }
+        var item = original
+        item.center = center
+        // Rugs lie freely; everything else is magnetic to walls.
+        furniture[i] = item.kind == .rug
+            ? item : FurnitureSnap.snapped(item, to: materializedWalls())
+    }
+
+    func endFurnitureDrag() {
+        guard let base = dragBaseline else { return }
+        dragBaseline = nil
+        if furniture != base.furniture { commit(base) }
+    }
+
+    /// One undoable change to a placed item.
+    func updateFurniture(_ id: UUID, _ change: (inout PlacedFurniture) -> Void) {
+        guard let i = furniture.firstIndex(where: { $0.id == id }) else { return }
+        let base = snapshot()
+        change(&furniture[i])
+        if furniture != base.furniture { commit(base) }
+    }
+
+    func duplicateFurniture(_ id: UUID) {
+        guard let f = furniture.first(where: { $0.id == id }) else { return }
+        addFurniture(PlacedFurniture(
+            name: f.name, kind: f.kind, center: f.center + Point2D(x: 0.25, z: 0.25),
+            width: f.width, depth: f.depth, height: f.height,
+            rotation: f.rotation, mirrored: f.mirrored, catalogItemID: f.catalogItemID))
+    }
+
+    func deleteFurniture(_ id: UUID) {
+        let base = snapshot()
+        furniture.removeAll { $0.id == id }
+        if selectedFurnitureID == id { selectedFurnitureID = nil }
+        commit(base)
     }
 
     func deleteWall(_ id: UUID) {
         guard let e = edges.first(where: { $0.id == id }) else { return }
         let baseline = snapshot()
+        if selectedWallID == id { selectedWallID = nil }
         edges.removeAll { $0.id == id }
         openings.removeAll { $0.onWallId == id }
         for c in [e.a, e.b] where !edges.contains(where: { $0.a == c || $0.b == c }) {
@@ -175,7 +399,17 @@ final class EditableRoom {
         apply(s)
     }
 
-    private func snapshot() -> Snapshot { Snapshot(corners: corners, edges: edges, openings: openings) }
+    private func snapshot() -> Snapshot {
+        Snapshot(corners: corners, edges: edges, openings: openings, furniture: furniture)
+    }
     private func commit(_ baseline: Snapshot) { undoStack.append(baseline); redoStack.removeAll() }
-    private func apply(_ s: Snapshot) { corners = s.corners; edges = s.edges; openings = s.openings }
+    private func apply(_ s: Snapshot) {
+        corners = s.corners
+        edges = s.edges
+        openings = s.openings
+        furniture = s.furniture
+        // Never leave a panel open for something undo just removed.
+        if selectedFurniture == nil { selectedFurnitureID = nil }
+        if selectedWall == nil { selectedWallID = nil }
+    }
 }

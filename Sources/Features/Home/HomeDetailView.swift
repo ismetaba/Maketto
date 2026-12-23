@@ -10,7 +10,9 @@ struct HomeDetailView: View {
 
     @State private var camera = PlanCamera()
     @State private var selectedRoomID: UUID?
-    @State private var showVisualizeSoon = false
+    @State private var show3D = false
+    @State private var pickRenderRoom = false
+    @State private var renderRoom: PlacedRoom?
 
     @State private var renamingRoom: PlacedRoom?
     @State private var renamingHome = false
@@ -31,10 +33,13 @@ struct HomeDetailView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
-        .alert("Görselleştirme yakında", isPresented: $showVisualizeSoon) {
-            Button("Tamam", role: .cancel) {}
-        } message: {
-            Text("Yapay zekâ ile fotogerçekçi oda görselleri bir sonraki sürümde gelecek.")
+        .sheet(item: $renderRoom) { RenderSheet(roomID: $0.id) }
+        .confirmationDialog("Hangi oda görselleştirilsin?", isPresented: $pickRenderRoom,
+                            titleVisibility: .visible) {
+            ForEach(home?.orderedRooms ?? []) { placed in
+                Button(placed.name) { renderRoom = placed }
+            }
+            Button("Vazgeç", role: .cancel) {}
         }
         .renameAlert("Odayı Yeniden Adlandır", placeholder: "Oda adı",
                      isPresented: roomRenamePresented, text: $renameText) {
@@ -59,13 +64,21 @@ struct HomeDetailView: View {
 
     private func content(_ home: HomeModel) -> some View {
         ZStack {
-            WholeHomePlanView(
-                rooms: home.roomsInHomeFrame,
-                selectedRoomID: selectedRoomID,
-                camera: camera
-            ) { id in
-                withAnimation(.maketto) { selectedRoomID = id }
-                if id != nil { Haptics.selection() }
+            Group {
+                if show3D {
+                    Room3DView(content: SceneContent(rooms: home.roomsInHomeFrame,
+                                                     furniture: home.furnitureInHomeFrame))
+                } else {
+                    WholeHomePlanView(
+                        rooms: home.roomsInHomeFrame,
+                        furniture: home.furnitureInHomeFrame,
+                        selectedRoomID: selectedRoomID,
+                        camera: camera
+                    ) { id in
+                        withAnimation(.maketto) { selectedRoomID = id }
+                        if id != nil { Haptics.selection() }
+                    }
+                }
             }
             .ignoresSafeArea()
 
@@ -76,8 +89,22 @@ struct HomeDetailView: View {
                 Spacer()
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .trailing) {
-                        MapControlStack(camera: camera)
-                            .padding(.trailing, 12)
+                        VStack(spacing: 10) {
+                            Button {
+                                withAnimation(.maketto) { show3D.toggle() }
+                                Haptics.selection()
+                            } label: {
+                                Text(show3D ? "2D" : "3D")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(Brand.textPrimary)
+                                    .frame(width: 44, height: 44)
+                                    .frostedChip(cornerRadius: 22)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(show3D ? "2D haritayı göster" : "3D göster")
+                            if !show3D { MapControlStack(camera: camera) }
+                        }
+                        .padding(.trailing, 12)
                     }
                 bottomStack(home)
             }
@@ -133,7 +160,14 @@ struct HomeDetailView: View {
         VStack(spacing: 12) {
             HStack {
                 Spacer()
-                VisualizeFAB { showVisualizeSoon = true }
+                VisualizeFAB {
+                    let selected = ordered.first { $0.id == selectedRoomID }
+                    if let target = selected ?? (ordered.count == 1 ? ordered.first : nil) {
+                        renderRoom = target
+                    } else {
+                        pickRenderRoom = true
+                    }
+                }
             }
             .padding(.horizontal, 18)
 

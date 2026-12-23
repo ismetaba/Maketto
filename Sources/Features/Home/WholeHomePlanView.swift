@@ -11,19 +11,29 @@ import UIKit
 /// Reuses FloorPlanRenderer.
 struct WholeHomePlanView: View {
     let rooms: [RoomModel]
+    /// Placed furniture of every room, in the same frame as `rooms`.
+    var furniture: [PlacedFurniture] = []
     /// Interactive maps get gestures, the metric grid and room labels; a
     /// non-interactive plan is a calm static thumbnail.
     var interactive: Bool = true
     var selectedRoomID: UUID?
     /// External camera; when nil (thumbnails, previews) an internal one is used.
     var camera: PlanCamera?
+    /// Split mode: a drag draws a divider line (no pan/zoom, no tap-select).
+    var splitMode: Bool = false
     /// Called with the tapped room, or nil when empty paper was tapped.
     var onSelect: ((UUID?) -> Void)?
+    /// Called with a drawn divider's world endpoints (split mode only).
+    var onSplitLine: ((Point2D, Point2D) -> Void)?
 
     @State private var fallbackCamera = PlanCamera()
     @GestureState private var pinch: CGFloat = 1
     @GestureState private var dragLive: CGSize = .zero
+    @GestureState private var splitStroke: SplitStroke?
     @Environment(\.colorScheme) private var colorScheme
+
+    /// In-progress divider stroke in screen points.
+    private struct SplitStroke: Equatable { var start: CGPoint; var current: CGPoint }
 
     private var cam: PlanCamera { camera ?? fallbackCamera }
     private var dark: Bool { colorScheme == .dark }
@@ -47,16 +57,27 @@ struct WholeHomePlanView: View {
             let pan = CGSize(width: cam.pan.width + dragLive.width,
                              height: cam.pan.height + dragLive.height)
             GeometryReader { geo in
-                AnimatedPlanCanvas(zoom: zoom, pan: pan) { context, size, z, p in
+                let canvas = AnimatedPlanCanvas(zoom: zoom, pan: pan) { context, size, z, p in
                     draw(context, size: size, zoom: z, pan: p)
                 }
                 .contentShape(Rectangle())
-                .gesture(navigationGesture)
-                .simultaneousGesture(
-                    SpatialTapGesture().onEnded { value in
-                        selectRoom(at: value.location, in: geo.size)
+
+                if splitMode {
+                    ZStack {
+                        canvas
+                        splitOverlay
                     }
-                )
+                    .contentShape(Rectangle())
+                    .gesture(splitGesture(in: geo.size))
+                } else {
+                    canvas
+                        .gesture(navigationGesture)
+                        .simultaneousGesture(
+                            SpatialTapGesture().onEnded { value in
+                                selectRoom(at: value.location, in: geo.size)
+                            }
+                        )
+                }
             }
         } else {
             Canvas { context, size in
@@ -77,10 +98,57 @@ struct WholeHomePlanView: View {
             )
     }
 
+    // MARK: - Split mode
+
+    /// Draw a divider: the drag records a screen stroke, then reports its two
+    /// world endpoints through the SAME transform the canvas draws with.
+    private func splitGesture(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 6)
+            .updating($splitStroke) { value, state, _ in
+                state = SplitStroke(start: value.startLocation, current: value.location)
+            }
+            .onEnded { value in
+                guard let onSplitLine,
+                      let t = planTransform(in: size, zoom: cam.zoom, pan: cam.pan)
+                else { return }
+                onSplitLine(t.unapply(value.startLocation), t.unapply(value.location))
+            }
+    }
+
+    /// The screen↔world transform for the current fit, composed with a camera.
+    /// `draw` passes its animated zoom/pan; the gestures pass the settled camera
+    /// — one definition of the fit frame so drawing, tap hit-testing and split
+    /// strokes can never drift apart.
+    private func planTransform(in size: CGSize, zoom: CGFloat, pan: CGSize) -> PlanGeometry.Transform? {
+        PlanGeometry.fit(rooms, in: size, padding: 28, maxScale: 120)?
+            .composed(in: size, zoom: zoom, pan: pan)
+    }
+
+    @ViewBuilder
+    private var splitOverlay: some View {
+        if let s = splitStroke {
+            ZStack {
+                Path { p in p.move(to: s.start); p.addLine(to: s.current) }
+                    .stroke(Brand.clay,
+                            style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [9, 7]))
+                dot(at: s.start)
+                dot(at: s.current)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func dot(at p: CGPoint) -> some View {
+        Circle()
+            .fill(Brand.clay)
+            .frame(width: 13, height: 13)
+            .overlay(Circle().stroke(.white, lineWidth: 2))
+            .position(p)
+    }
+
     private func selectRoom(at point: CGPoint, in size: CGSize) {
         guard let onSelect else { return }
-        guard let base = PlanGeometry.fit(rooms, in: size, padding: 28, maxScale: 120) else { return }
-        let t = base.composed(in: size, zoom: cam.zoom, pan: cam.pan)
+        guard let t = planTransform(in: size, zoom: cam.zoom, pan: cam.pan) else { return }
         let world = t.unapply(point)
 
         // Among rooms whose polygon contains the tap, pick the smallest (innermost).
@@ -110,8 +178,7 @@ struct WholeHomePlanView: View {
 
     private func draw(_ context: GraphicsContext, size: CGSize, zoom: CGFloat, pan: CGSize) {
         context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(cPaper))
-        guard let base = PlanGeometry.fit(rooms, in: size, padding: 28, maxScale: 120) else { return }
-        let t = base.composed(in: size, zoom: zoom, pan: pan)
+        guard let t = planTransform(in: size, zoom: zoom, pan: pan) else { return }
 
         if interactive {
             FloorPlanRenderer.drawGrid(context, size: size, t: t, dark: dark)
@@ -122,6 +189,8 @@ struct WholeHomePlanView: View {
             FloorPlanRenderer.drawFloor(room, into: context, t: t,
                                         floor: RoomPalette.tint(i).fill)
         }
+
+        FloorPlanRenderer.drawFurniture(furniture, labels: false, into: context, t: t)
 
         // Walls + openings drawn ONCE from the de-duplicated union, so a shared
         // wall never doubles up into a crossing sliver.
@@ -162,7 +231,7 @@ struct WholeHomePlanView: View {
         let center = t.apply(centroid)
 
         let nameText = context.resolve(
-            Text(room.name.uppercased())
+            Text(room.name.uppercased(with: MeasurementFormat.locale))
                 .font(.system(size: 11, weight: .bold))
                 .foregroundColor(tint.accent)
         )

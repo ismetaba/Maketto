@@ -54,6 +54,8 @@ targets:
         NSCameraUsageDescription: >-
           We use the camera and LiDAR sensor to scan the dimensions of your
           room so you can design and furnish it.
+        NSPhotoLibraryAddUsageDescription: >-
+          Oluşturduğunuz oda görsellerini Fotoğraflar'a kaydetmek için kullanılır.
         UIRequiredDeviceCapabilities:
           - arm64
         UIAppFonts:
@@ -73,6 +75,19 @@ targets:
         ENABLE_PREVIEWS: YES
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
 
+  MakettoTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Maketto
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.matt.maketto.tests
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
   Maketto:
     build:
@@ -80,5 +95,9 @@ schemes:
         Maketto: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - MakettoTests
     archive:
       config: Release
