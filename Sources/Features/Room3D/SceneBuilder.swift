@@ -31,8 +31,7 @@ enum SceneBuilder {
     static func build(_ content: SceneContent) -> Built {
         let scene = SCNScene()
         let root = scene.rootNode
-        let walls = PlanGeometry.deduped(content.rooms.flatMap(\.walls))
-        let openings = PlanGeometry.deduped(content.rooms.flatMap(\.openings))
+        let (walls, openings) = PlanGeometry.structure(of: content.rooms)
         let floors = content.rooms.compactMap(floorPolygon)
 
         for poly in floors { root.addChildNode(floorNode(poly)) }

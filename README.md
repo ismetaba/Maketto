@@ -2,12 +2,15 @@
 
 Ev tasarım uygulaması: evi tara, planı düzelt, ölçülü eşya yerleştir, 3D gör, versiyonları sakla.
 
+- **SLAM ile tarama:** telefon RGB, LiDAR derinliği, IMU ve ARKit pozunu kaydeder; bilgisayardaki sunucu ([server/](server/README.md)) harita ve ölçülü plan çıkarır.
+- **Konumumu Bul:** telefonun plandaki yeri ve yönü; çekilen fotoğrafta bakılan duvar ve boş yer.
+- **Bu Alanı Tasarla:** yalnızca o alana, ölçüsüne sığan eşyalarla yapay zekâ tasarımı; fotoğrafın kalanı değişmez.
 - **Tarama (F1):** RoomPlan ile oda/ev tarama → `CapturedRoom` kendi taşınabilir `RoomModel`'imize çevrilir.
-- **Plan (F2, F3):** ölçülü 2D plan; duvar ve köşe sürükleme, duvar uzunluğunu cm olarak yazma, geri al/yinele.
+- **Plan (F2, F3):** ölçülü 2D plan; duvar ve köşe sürükleme, duvar uzunluğunu cm olarak yazma, duvar çizme/silme, geri al/yinele; PNG ve JSON dışa aktarma.
 - **Eşya (F4, F5):** hazır katalog ve kendi eşyaların (ölçü + fotoğraf); duvara yapışma, döndürme, "Sığmıyor" uyarısı.
 - **Versiyonlar (F8):** her kayıt yeni bir versiyon; yeni versiyon kopyayla ya da boş odayla başlar.
 - **3D (F6):** oda ve ev için SceneKit görünümü, 2D ile aynı ölçülerden üretilir.
-- **Gemini render (F7):** 3D görüntüden stil verilmiş görsel. Google AI Studio anahtarı uygulamada girilir ve yalnızca cihazın Anahtar Zinciri'nde saklanır. Görsel ölçüye sadık değildir.
+- **Gemini render (F7):** 3D görüntüden stil verilmiş görsel. İstek sunucudan geçer; API anahtarı yalnızca sunucuda durur. Görsel ölçüye sadık değildir.
 
 LiDAR'sız cihazda veya simülatörde denemek için ana ekrandaki **Örnek evle deneyin** düğmesini kullan. Milestone durumu: `PLAN.md`.
 
@@ -37,7 +40,7 @@ swiftc -sdk "$SDK" -target arm64-apple-ios17.0 \
 xcodebuild test -project Maketto.xcodeproj -scheme Maketto \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
-Testler ağa çıkmaz; Gemini istemcisi sahte yanıtla sınanır.
+Testler ağa çıkmaz. Sunucunun testleri: `server/README.md`.
 
 ## Mimari notu
 `RoomModel` (Codable değer tipleri) tüm katmanların sözleşmesidir; RoomPlan'e bağımlılık yalnızca `Sources/Scanner/RoomModelConverter.swift` + `HomeCaptureViewRepresentable.swift` + `HomeScanner.swift` içinde. Saf geometri (`FloorGeometry`) ve model katmanı cihazsız test edilebilir.

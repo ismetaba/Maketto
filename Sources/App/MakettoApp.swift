@@ -8,6 +8,7 @@ struct MakettoApp: App {
     @State private var roomStore: RoomStore
 
     init() {
+        KeychainStore.removeOldGeminiKey()
         let schema = Schema(versionedSchema: SchemaV2.self)
         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
         let container: ModelContainer

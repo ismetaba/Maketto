@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Active editing tool when the plan is in edit mode.
-enum PlanTool: String, CaseIterable, Sendable { case move, furnish, delete }
+enum PlanTool: String, CaseIterable, Sendable { case move, draw, furnish, delete }
 
 /// Blueprint-style top-down floor plan of ONE room (Maketto visual language).
 /// Tap a wall → it highlights and its measurement appears as a pill ON the model.
@@ -12,8 +12,8 @@ enum PlanTool: String, CaseIterable, Sendable { case move, furnish, delete }
 ///
 /// When `editing` is non-nil the plan enters edit mode: corner handles appear,
 /// dragging a handle moves every wall that joins there, dragging a wall slides it,
-/// and the active `editTool` routes touches (move = walls, furnish = furniture,
-/// delete = remove whatever is tapped).
+/// and the active `editTool` routes touches (move = walls, draw = a new wall, furnish =
+/// furniture, delete = remove whatever is tapped).
 struct FloorPlanView: View {
     let room: RoomModel
     /// Furniture the user placed (read mode; edit mode draws the live graph's).
@@ -38,6 +38,7 @@ struct FloorPlanView: View {
     @State private var activeCorner: UUID?       // corner being dragged
     @State private var activeWall: UUID?         // wall being slid
     @State private var activeItem: (id: UUID, grab: Point2D)?   // furniture + finger offset
+    @State private var stroke: (from: Point2D, to: Point2D)?    // wall being drawn
     @State private var panBase: CGSize?          // camera pan at drag start (pan mode)
     @GestureState private var pinch: CGFloat = 1
     @GestureState private var dragLive: CGSize = .zero
@@ -128,7 +129,7 @@ struct FloorPlanView: View {
     private func editDragGesture(in size: CGSize, editing: EditableRoom) -> some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .local)
             .onChanged { value in
-                if activeCorner == nil, activeWall == nil, activeItem == nil, panBase == nil {
+                if activeCorner == nil, activeWall == nil, activeItem == nil, stroke == nil, panBase == nil {
                     beginDrag(at: value.startLocation, in: size, editing: editing)
                 }
                 let world = worldPoint(value.location, in: size)
@@ -138,6 +139,8 @@ struct FloorPlanView: View {
                     editing.dragWall(wid, by: worldDelta(value.translation, in: size))
                 } else if let item = activeItem, let world {
                     editing.dragFurniture(item.id, to: world + item.grab)
+                } else if let from = stroke?.from, let world {
+                    stroke = (from, editing.wallAnchor(world, from: from, reach: worldRadius(20, in: size)))
                 } else if let base = panBase {
                     cam.pan = CGSize(width: base.width + value.translation.width,
                                      height: base.height + value.translation.height)
@@ -150,6 +153,8 @@ struct FloorPlanView: View {
                     editing.endWallDrag(wid, by: worldDelta(value.translation, in: size))
                 } else if activeItem != nil {
                     editing.endFurnitureDrag()
+                } else if let stroke {
+                    if editing.addWall(from: stroke.from, to: stroke.to) { Haptics.success() }
                 } else if let base = panBase {
                     cam.pan = CGSize(width: base.width + value.translation.width,
                                      height: base.height + value.translation.height)
@@ -157,6 +162,7 @@ struct FloorPlanView: View {
                 activeCorner = nil
                 activeWall = nil
                 activeItem = nil
+                stroke = nil
                 panBase = nil
             }
     }
@@ -180,6 +186,12 @@ struct FloorPlanView: View {
                     Haptics.light()
                     return
                 }
+            case .draw:
+                let from = editing.wallAnchor(w, reach: worldRadius(20, in: size))
+                stroke = (from, from)
+                editing.selectWall(nil)
+                Haptics.light()
+                return
             case .furnish:
                 if let id = editing.furniture(at: w, slop: worldRadius(22, in: size)),
                    let item = editing.furniture.first(where: { $0.id == id }) {
@@ -240,7 +252,7 @@ struct FloorPlanView: View {
                     editing.selectFurniture(hit == editing.selectedFurnitureID ? nil : hit)
                 }
                 if hit != nil { Haptics.selection() }
-            case .move:
+            case .move, .draw:
                 let hit = editing.wall(near: world, within: worldRadius(26, in: size))
                 withAnimation(.maketto) {
                     editing.selectWall(hit == editing.selectedWallID ? nil : hit)
@@ -293,6 +305,11 @@ struct FloorPlanView: View {
         }
 
         if let corners { drawHandles(context, corners: corners, t: t) }
+
+        if let stroke, stroke.from != stroke.to {
+            drawSelection(context, size: size, wall: Wall(start: stroke.from, end: stroke.to), t: t,
+                          centroid: PlanGeometry.centroid(display))
+        }
     }
 
     private func drawHandles(_ context: GraphicsContext, corners: [EditableRoom.Corner],

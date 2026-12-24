@@ -96,7 +96,8 @@ final class EditableRoom {
         return RoomModel(
             id: roomId, name: name, createdAt: createdAt, unit: unit,
             walls: walls, openings: openings, detectedObjects: detectedObjects,
-            floorOutline: FloorGeometry.outline(fromWalls: walls, tolerance: weld),
+            floorOutline: FloorGeometry.outline(fromWalls: walls, tolerance: weld)
+                ?? FloorGeometry.outerOutline(fromWalls: walls, tolerance: weld),
             source: source, kind: kind
         )
     }
@@ -219,6 +220,42 @@ final class EditableRoom {
         }
         reprojectOpenings(from: base)
         commit(base)
+        return true
+    }
+
+    /// Move walls along with the shared walls they stand on (see `SharedWalls`),
+    /// keeping any gap between the two. Not an undo step: used on rooms that are
+    /// not on screen. Returns false, unchanged, when this would break the room.
+    func realign(_ links: [SharedWalls.Link]) -> Bool {
+        let base = snapshot()
+        for link in links {
+            guard let e = edges.first(where: { $0.id == link.wallID }) else { continue }
+            let n = FloorGeometry.wallNormal(link.from)
+            // Measured from where the corner is NOW, so a wall already carried
+            // along by an earlier link is not moved twice.
+            func delta(_ id: UUID) -> Point2D {
+                guard let was = base.corners[id]?.p, let now = corners[id]?.p else { return n * 0 }
+                let offset = (was - link.from.start).dot(n)
+                let k = SharedWalls.correction(for: now, offset: offset, from: link.from, to: link.to)
+                return n * (abs(k) > SharedWalls.stillness ? k : 0)
+            }
+            if link.from.direction.dot(link.to.direction) > 1 - 1e-9 {
+                move([e.a, e.b], by: delta(e.a))
+            } else {
+                // Turned: only corners beside the wall follow. Past its ends the
+                // line would swing far away from anything the user touched.
+                for id in [e.a, e.b] {
+                    guard let p = base.corners[id]?.p else { continue }
+                    let along = (p - link.from.start).dot(link.from.direction)
+                    if along > -0.05, along < link.from.length + 0.05 { shift([id], by: delta(id)) }
+                }
+            }
+        }
+        if isBroken(comparedTo: base) {
+            apply(base)
+            return false
+        }
+        reprojectOpenings(from: base)
         return true
     }
 
@@ -361,6 +398,75 @@ final class EditableRoom {
         furniture.removeAll { $0.id == id }
         if selectedFurnitureID == id { selectedFurnitureID = nil }
         commit(base)
+    }
+
+    /// Where a new wall's end lands: on a corner, on a wall, or on the grid;
+    /// nearly level or plumb strokes are straightened towards `from`.
+    func wallAnchor(_ p: Point2D, from: Point2D? = nil, reach: Double) -> Point2D {
+        if let c = corner(near: p, within: reach), let at = corners[c]?.p, at != from { return at }
+        var q = Point2D(x: (p.x / 0.05).rounded() * 0.05, z: (p.z / 0.05).rounded() * 0.05)
+        if let from {
+            let d = p - from
+            if abs(d.x) < abs(d.z) * 0.15 { q.x = from.x } else if abs(d.z) < abs(d.x) * 0.15 { q.z = from.z }
+        }
+        guard let id = wall(near: q, within: reach), let w = materializedWalls().first(where: { $0.id == id }) else { return q }
+        // Meet the wall where the stroke crosses it, so a straight stroke stays straight.
+        if let from {
+            let d = q - from, e = w.direction, cross = d.x * e.z - d.z * e.x
+            if abs(cross) > 0.3 * d.length {
+                let g = w.start - from
+                let hit = from + d * ((g.x * e.z - g.z * e.x) / cross)
+                if FloorGeometry.distance(from: hit, to: w) < 0.01, hit.distance(to: q) < reach * 1.5 { return hit }
+            }
+        }
+        let along = min(max((q - w.start).dot(w.direction), 0), w.length)
+        return w.point(atOffset: along)
+    }
+
+    /// Draw a wall. Ends on an existing wall split it there, so the pieces stay
+    /// joined. Returns false when it is too short or already there.
+    @discardableResult
+    func addWall(from start: Point2D, to end: Point2D) -> Bool {
+        guard start.distance(to: end) >= Self.minWallLength else { return false }
+        let base = snapshot()
+        let a = cornerForWallEnd(start), b = cornerForWallEnd(end)
+        guard a != b, !edges.contains(where: { ($0.a == a && $0.b == b) || ($0.a == b && $0.b == a) }) else {
+            apply(base)
+            return false
+        }
+        let height = edges.map(\.height).max() ?? 2.5
+        let edge = Edge(id: UUID(), a: a, b: b, thickness: 0.1, height: height)
+        edges.append(edge)
+        selectWall(edge.id)
+        commit(base)
+        return true
+    }
+
+    private func cornerForWallEnd(_ p: Point2D) -> UUID {
+        if let c = corner(near: p, within: weld) { return c }
+        let new = Corner(id: UUID(), p: p)
+        let host = wall(near: p, within: weld)
+        corners[new.id] = new
+        if let host, let i = edges.firstIndex(where: { $0.id == host }) { split(i, at: new) }
+        return new.id
+    }
+
+    /// Cut one wall in two at a corner lying on it; its doors and windows go to
+    /// the piece they stand on.
+    private func split(_ index: Int, at corner: Corner) {
+        let old = edges[index]
+        guard let a = corners[old.a]?.p else { return }
+        let cut = a.distance(to: corner.p)
+        let second = Edge(id: UUID(), a: corner.id, b: old.b, thickness: old.thickness, height: old.height)
+        edges[index].b = corner.id
+        edges.insert(second, at: index + 1)
+        openings = openings.map { op in
+            guard op.onWallId == old.id, op.offset > cut else { return op }
+            var op = op
+            op.onWallId = second.id
+            op.offset -= cut
+            return op
+        }
     }
 
     func deleteWall(_ id: UUID) {

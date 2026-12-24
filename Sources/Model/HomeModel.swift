@@ -128,8 +128,15 @@ public struct PlacedRoom: Codable, Hashable, Identifiable, Sendable {
         self.furniture = furniture
     }
 
-    /// The room geometry expressed in the home frame.
-    public var roomInHomeFrame: RoomModel { HomeGeometry.transform(room, by: placement) }
+    /// The room geometry expressed in the home frame, under this placed room's
+    /// id: the one its card, its chip and the store go by. (The snapshot inside
+    /// carries an id of its own that nothing else knows.)
+    public var roomInHomeFrame: RoomModel {
+        let r = HomeGeometry.transform(room, by: placement)
+        return RoomModel(id: id, name: r.name, createdAt: r.createdAt, unit: r.unit, walls: r.walls,
+                         openings: r.openings, detectedObjects: r.detectedObjects,
+                         floorOutline: r.floorOutline, source: r.source, kind: r.kind)
+    }
 }
 
 /// A whole home = many placed rooms in one coordinate frame. Transient aggregate

@@ -204,8 +204,39 @@ enum PlanGeometry {
         return openingSegment(opening, on: wall, interiorReference: centroid)
     }
 
-    /// De-duplicate identifiable items by id (shared walls/openings appear in two
-    /// rooms with the same RoomPlan identifier; draw each once to avoid doubling).
+    /// Every room's walls and openings, with those two rooms share (same id) listed
+    /// once. When one room's copy has since become longer or shorter, both copies
+    /// are kept, the later one under fresh ids so its openings stay with it.
+    static func structure(of rooms: [RoomModel]) -> (walls: [Wall], openings: [Opening]) {
+        var kept: [UUID: Wall] = [:]
+        var walls: [Wall] = [], openings: [Opening] = []
+        for room in rooms {
+            var renamed: [UUID: UUID] = [:]
+            for var wall in room.walls {
+                if let first = kept[wall.id] {
+                    if first.start.distance(to: wall.start) < 0.02,
+                       first.end.distance(to: wall.end) < 0.02 { continue }
+                    let fresh = UUID()
+                    renamed[wall.id] = fresh
+                    wall = Wall(id: fresh, start: wall.start, end: wall.end,
+                                thickness: wall.thickness, height: wall.height)
+                }
+                kept[wall.id] = wall
+                walls.append(wall)
+            }
+            for op in room.openings {
+                if let fresh = renamed[op.onWallId] {
+                    openings.append(Opening(type: op.type, onWallId: fresh, offset: op.offset,
+                                            width: op.width, height: op.height, sillHeight: op.sillHeight))
+                } else {
+                    openings.append(op)
+                }
+            }
+        }
+        return (walls, deduped(openings))
+    }
+
+    /// De-duplicate identifiable items by id, keeping the first of each.
     static func deduped<T: Identifiable>(_ items: [T]) -> [T] where T.ID == UUID {
         var seen = Set<UUID>()
         var out: [T] = []

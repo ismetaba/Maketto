@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// "Görselleştir": turns the current layout into a photorealistic picture with
-/// Gemini. The 3D view stays the source of truth for measurements; this is a
+/// Gemini, through the Maketto server (which holds the API key). The 3D view stays the source of truth for measurements; this is a
 /// mood image.
 struct RenderSheet: View {
     @Environment(RoomStore.self) private var store
@@ -12,8 +12,8 @@ struct RenderSheet: View {
     @State private var style: RenderStyle = .modern
     @State private var note = ""
     @State private var preview: UIImage?
-    @State private var hasKey = KeychainStore.readKey() != nil
-    @State private var keyText = ""
+    @State private var hasServer = ServerSettings.load() != nil
+    @State private var showServer = false
     @State private var job: Task<Void, Never>?
     @State private var problem: String?
     @State private var viewing: RenderImage?
@@ -32,7 +32,7 @@ struct RenderSheet: View {
                         .lineLimit(1...3)
                         .padding(14)
                         .background(Brand.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    if hasKey { generateButton } else { keyCard }
+                    if hasServer { generateButton } else { serverCard }
                     gallery
                 }
                 .padding(18)
@@ -42,18 +42,8 @@ struct RenderSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Kapat") { dismiss() } }
-                if hasKey {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu {
-                            Button(role: .destructive) {
-                                KeychainStore.deleteKey()
-                                hasKey = false
-                            } label: { Label("API Anahtarını Kaldır", systemImage: "key.slash") }
-                        } label: { Image(systemName: "ellipsis.circle") }
-                        .accessibilityLabel("Görselleştirme ayarları")
-                    }
-                }
             }
+            .sheet(isPresented: $showServer, onDismiss: { hasServer = ServerSettings.load() != nil }) { ServerSheet() }
             .task(id: angle) {
                 if let content = layoutContent { preview = SceneSnapshot.image(of: content, angle: angle) }
             }
@@ -67,7 +57,11 @@ struct RenderSheet: View {
         }
         .tint(Brand.clay)
         .interactiveDismissDisabled(job != nil)
-        .onDisappear { job?.cancel() }
+        .onChange(of: job != nil) { _, waiting in UIApplication.shared.isIdleTimerDisabled = waiting }
+        .onDisappear {
+            job?.cancel()
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
     }
 
     private var layoutContent: SceneContent? {
@@ -121,37 +115,13 @@ struct RenderSheet: View {
             }
             .buttonStyle(ClayButtonStyle())
             .disabled(job != nil || preview == nil)
-            Text("Yukarıdaki görüntü, eşya listesi ve notunuz Google Gemini'ye gönderilir. Ücret, API hesabınıza yansıyabilir.")
+            Text("Yukarıdaki görüntü, eşya listesi ve notunuz Google Gemini'ye gönderilir. Ücret, sunucudaki API hesabına yansıyabilir.")
                 .font(.system(size: 12)).foregroundStyle(Brand.textSecondary)
                 .multilineTextAlignment(.center).frame(maxWidth: .infinity)
         }
     }
 
-    private var keyCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Gemini API anahtarı gerekli").font(.system(size: 16, weight: .bold))
-            Text("Anahtarınızı Google AI Studio'dan alabilirsiniz. Yalnızca bu cihazın Anahtar Zinciri'nde saklanır.")
-                .font(.system(size: 13.5)).foregroundStyle(Brand.textSecondary)
-            SecureField("API anahtarı", text: $keyText)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .padding(12)
-                .background(Brand.surfaceAlt, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            HStack {
-                Link("Google AI Studio", destination: URL(string: "https://aistudio.google.com/apikey")!)
-                    .font(.system(size: 14, weight: .semibold))
-                Spacer()
-                Button("Anahtarı Kaydet") {
-                    let key = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if KeychainStore.saveKey(key) { hasKey = true; keyText = "" }
-                    else { problem = "Anahtar kaydedilemedi. Lütfen tekrar deneyin." }
-                }
-                .font(.system(size: 14, weight: .bold))
-                .disabled(keyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(16)
-        .background(Brand.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
+    private var serverCard: some View { ServerNeededCard { showServer = true } }
 
     @ViewBuilder
     private var gallery: some View {
@@ -175,28 +145,24 @@ struct RenderSheet: View {
     // MARK: - Generate
 
     private func generate() {
-        guard let key = KeychainStore.readKey() else { hasKey = false; return }
+        guard let client = ServerClient.current() else { hasServer = false; return }
         // The version is pinned now, so the image lands on the layout it shows.
         guard let layout = store.layout(for: roomID), let versionID = store.currentVersionID(for: roomID),
               let png = preview?.pngData() else { return }
         let prompt = RenderPrompt.text(room: layout.room, furniture: layout.furniture, style: style, note: note)
         job = Task {
             do {
-                let image = try await GeminiClient().render(prompt: prompt, layoutPNG: png, apiKey: key)
+                let image = try await client.render(prompt: prompt, layoutPNG: png)
                 try Task.checkCancellation()
-                if store.addRender(roomID: roomID, versionID: versionID, image: image.data,
-                                   fileExtension: image.fileExtension) {
+                if store.addRender(roomID: roomID, versionID: versionID, image: image, fileExtension: "png") {
                     Haptics.success()
                     viewing = store.renders(for: roomID).first
                 } else {
                     problem = "Görsel kaydedilemedi."
                 }
-            } catch let failure as GeminiClient.Failure {
-                if Task.isCancelled { return }
-                problem = failure.message
             } catch {
                 if Task.isCancelled { return }
-                problem = "Beklenmeyen bir hata oluştu."
+                problem = serverMessage(error)
             }
             job = nil
         }

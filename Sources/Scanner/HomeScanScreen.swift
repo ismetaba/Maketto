@@ -7,11 +7,24 @@ struct HomeScanScreen: View {
     @State private var scanner = HomeScanner()
     @State private var pulse = false
     @State private var showExitConfirm = false
+    @State private var cameraRefused = false
+
+    /// The phone must stay awake while it scans: nobody touches the screen meanwhile.
+    private var busy: Bool {
+        guard scanner.isSupported, !cameraRefused else { return false }
+        switch scanner.state {
+        case .idle, .scanning, .processing: return true
+        case .review, .failed, .unsupported: return false
+        }
+    }
 
     var body: some View {
         content
             .toolbar(.hidden, for: .navigationBar)
             .navigationBarBackButtonHidden(true)
+            .task { cameraRefused = await LiDARCamera.isRefused() }
+            .onChange(of: busy, initial: true) { _, busy in UIApplication.shared.isIdleTimerDisabled = busy }
+            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
 
     @ViewBuilder
@@ -20,6 +33,9 @@ struct HomeScanScreen: View {
             messageScreen(icon: nil, title: "LiDAR gerekli",
                           body: "Ev taraması için LiDAR sensörlü bir cihaz gerekiyor (iPhone Pro / iPad Pro).",
                           button: "Geri") { router.pop() }
+        } else if cameraRefused {
+            messageScreen(icon: nil, title: LiDARCamera.refusedTitle, body: LiDARCamera.refusedText,
+                          button: "Geri") { scanner.abandon(); router.pop() }
         } else {
             switch scanner.state {
             case .idle, .scanning:
@@ -35,6 +51,7 @@ struct HomeScanScreen: View {
                                                              modelURLs: scanner.modelURLs) else {
                             return false
                         }
+                        if let link = scanner.scanLink { ScanLibrary.set(link, for: id) }
                         router.popToRoot()
                         router.push(.homeDetail(id))
                         return true
@@ -80,7 +97,7 @@ struct HomeScanScreen: View {
         .onAppear { pulse = true }
         .confirmationDialog("Taramadan çıkılsın mı?", isPresented: $showExitConfirm,
                             titleVisibility: .visible) {
-            Button("Çık", role: .destructive) { router.pop() }
+            Button("Çık", role: .destructive) { scanner.abandon(); router.pop() }
             Button("Taramaya Devam", role: .cancel) {}
         } message: {
             Text("Bu tarama kaydedilmeden silinir.")

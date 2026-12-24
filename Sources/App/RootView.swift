@@ -12,6 +12,10 @@ struct RootView: View {
                     switch route {
                     case .scanHome:
                         HomeScanScreen()
+                    case .scanSlam:
+                        SlamScanScreen()
+                    case .locate(let id):
+                        LocateScreen(homeID: id)
                     case .homeDetail(let id):
                         HomeDetailView(homeID: id)
                     case .roomDetail(let id):

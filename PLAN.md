@@ -4,9 +4,12 @@
 >
 > Açık kalan doğrulamalar:
 > - **F1:** duvar ölçüsü farkının mezurayla < ~5 cm olduğu gerçek cihazda ölçülmeli.
-> - **F7:** gerçek Gemini API'siyle denenmedi (anahtar gerekiyor); istemci yalnızca sahte yanıtla test edildi.
+> - **F7 ve alan tasarımı:** gerçek Gemini API'siyle denenmedi (`server/.env` içinde anahtar gerekiyor); sahte yanıtla test edildi.
+> - **SLAM, konum bulma:** SLAM gerçek TUM RGB-D dizilerinde ölçüldü (ATE: fr1/desk 1,55 cm, fr3/office 2,36 cm; `server/README.md`). Plan ve konum bulma yalnızca yapay evde sınandı; gerçek evde tarama ve metre ölçüleri bekliyor (`server/evaluate.py`).
 >
-> Bilinen sınır: iki odanın paylaştığı duvar düzenlenince komşu oda güncellenmez.
+> **Faz 2 raporundaki iş paketleri:** İP-5 `ScanRecorder` · İP-6 `server/…/slam.py`, `tsdf.py` · İP-7 `plan.py` + plan düzenleyici · İP-8 `relocalize.py` + `LocateScreen` · İP-9 `design.py` + `AreaDesignSheet` · İP-10 `evaluate.py`.
+>
+> Ortak duvarlar: bir odada yana kayan duvar, aynı hatta duran komşu duvarı da taşır; komşu oda kendi yeni versiyonunu alır (`SharedWalls`). Komşuda yer kalmazsa o oda olduğu gibi bırakılır ve kullanıcıya bildirilir. Komşudaki eşyalar yerinde kalır.
 
 ## Vizyon / akış
 Evi RoomPlan ile tara → 2D tepeden ölçülü plan → kullanıcı düzeltir → istediği yere ölçülü eşya (örn. L koltuk, fotoğraflı) koyar → native 3D ve/veya Gemini render → odaların versiyonları (her versiyon tam snapshot).

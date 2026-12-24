@@ -32,7 +32,11 @@ final class HomeScanner {
     @ObservationIgnored private weak var captureSession: RoomCaptureSession?
     @ObservationIgnored private lazy var delegate = SessionDelegate(owner: self)
     @ObservationIgnored private var didConsumeCapture = false
+    /// Records frames for SLAM and positioning while RoomPlan scans.
+    @ObservationIgnored private var recorder = ScanRecorder()
     #endif
+    /// Recording of the scan under review, and how its frame maps to the plan's.
+    private(set) var scanLink: ScanLink?
 
     init() {
         #if canImport(RoomPlan)
@@ -49,6 +53,7 @@ final class HomeScanner {
         captureSession = session
         session.delegate = delegate
         session.run(configuration: RoomCaptureSession.Configuration())
+        recorder.start(arSession)
         // Defer the observable mutation out of the SwiftUI view-update pass.
         Task { @MainActor in if case .idle = self.state { self.state = .scanning } }
     }
@@ -57,10 +62,20 @@ final class HomeScanner {
     func finish() {
         guard case .scanning = state else { return }
         state = .processing
+        recorder.stop()
         captureSession?.stop()
     }
 
+    /// The user left without saving: the recording goes with the scan.
+    func abandon() {
+        captureSession?.stop()
+        recorder.discard()
+    }
+
     func reset() {
+        recorder.discard()
+        recorder = ScanRecorder()
+        scanLink = nil
         captureSession?.stop()
         captureSession?.delegate = nil
         captureSession = nil
@@ -80,6 +95,8 @@ final class HomeScanner {
                     .capturedRoom(from: data)
                 // One whole-home plan — the user splits it into rooms by hand.
                 let whole = RoomModelConverter.makeRoomModel(from: captured, name: "Tüm Ev")
+                let pose = HomeGeometry.straighteningPose(of: [whole])
+                scanLink = await recorder.finish(roomPlan: [whole]).map { ScanLink(scanID: $0, mapToHome: pose) }
                 state = .review(HomeGeometry.straightened([whole]))
             } catch {
                 state = .failed("Tarama işlenemedi. Lütfen evi yavaşça, tüm odaları kapsayarak tekrar tarayın.")

@@ -54,6 +54,16 @@ targets:
         NSCameraUsageDescription: >-
           We use the camera and LiDAR sensor to scan the dimensions of your
           room so you can design and furnish it.
+        # Not asked for by today's iOS for the motion readings we take; it is
+        # here so that a later iOS that does ask finds its text.
+        NSMotionUsageDescription: >-
+          Tarama sırasında telefonun hareketi, bulanık kareleri ayıklamak için kaydedilir.
+        # The Maketto server runs on the user's own computer, over plain HTTP.
+        NSLocalNetworkUsageDescription: >-
+          Taramanızı aynı ağdaki Maketto sunucusuna gönderip haritayı ve
+          konumunuzu almak için kullanılır.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSPhotoLibraryAddUsageDescription: >-
           Oluşturduğunuz oda görsellerini Fotoğraflar'a kaydetmek için kullanılır.
         UIRequiredDeviceCapabilities:

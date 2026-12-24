@@ -42,6 +42,8 @@ public enum LengthUnit: String, Codable, Sendable {
 public enum RoomSource: String, Codable, Sendable {
     case roomplan
     case manual
+    /// Our own SLAM pipeline on the server.
+    case slam
 }
 
 /// Room category. Mirrors RoomPlan's `CapturedRoom.Section.Label` plus a couple

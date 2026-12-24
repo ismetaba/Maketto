@@ -102,6 +102,9 @@ struct HomeDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(show3D ? "2D haritayı göster" : "3D göster")
+                            CircleIconButton("location.viewfinder", size: 44, accessibilityLabel: "Konumumu bul") {
+                                router.push(.locate(homeID))
+                            }
                             if !show3D { MapControlStack(camera: camera) }
                         }
                         .padding(.trailing, 12)
@@ -130,8 +133,16 @@ struct HomeDetailView: View {
                 } label: {
                     Label("Evi Yeniden Adlandır", systemImage: "pencil")
                 }
+                Button { router.push(.locate(homeID)) } label: {
+                    Label("Konumumu Bul", systemImage: "location.viewfinder")
+                }
                 Button { camera.reset() } label: {
                     Label("Haritaya Sığdır", systemImage: "viewfinder")
+                }
+                ShareLink(item: PlanImage(title: home.name, rooms: home.roomsInHomeFrame,
+                                          furniture: home.furnitureInHomeFrame),
+                          preview: SharePreview("\(home.name).png")) {
+                    Label("Planı Dışa Aktar (PNG)", systemImage: "photo")
                 }
                 Divider()
                 Button(role: .destructive) { showDeleteHome = true } label: {

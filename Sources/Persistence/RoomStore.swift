@@ -39,6 +39,16 @@ struct RenderImage: Identifiable, Hashable, Sendable {
     let createdAt: Date
 }
 
+/// What a room's change did to the rooms it shares walls with.
+struct NeighbourNotice: Identifiable, Hashable, Sendable {
+    let id = UUID()
+    /// The room the user changed.
+    let roomID: UUID
+    var updated: [String]
+    /// Rooms that could not follow because there was no space left for them.
+    var blocked: [String]
+}
+
 /// Hides SwiftData behind a small observable API. `homes` is a stored, observable
 /// property refreshed after every mutation so SwiftUI updates.
 @MainActor
@@ -47,6 +57,8 @@ final class RoomStore {
     private let modelContext: ModelContext
     private(set) var homes: [HomeSummary] = []
     private(set) var catalog: [CatalogEntry] = []
+    /// Set when the last save or version change reached into other rooms.
+    private(set) var neighbourNotice: NeighbourNotice?
     /// Bumped on every refresh. Reads that go straight to SwiftData touch it, so
     /// open screens update even when `homes` itself comes out unchanged.
     private var revision = 0
@@ -115,6 +127,22 @@ final class RoomStore {
         guard let home = room.home else { return .identity }
         return HomeGeometry.straighteningPose(
             of: home.rooms.compactMap { $0.currentVersion?.snapshot?.room })
+    }
+
+    /// Current rooms in the home's STORED frame, each under its Room id, so an
+    /// answer from the server names rooms the app knows.
+    func storedRooms(homeID: UUID) -> [RoomModel] {
+        (home(with: homeID)?.rooms ?? []).sorted { $0.sortIndex < $1.sortIndex }.compactMap { room in
+            guard let rm = room.currentVersion?.snapshot?.room else { return nil }
+            return RoomModel(id: room.id, name: room.name, createdAt: rm.createdAt, unit: rm.unit, walls: rm.walls,
+                             openings: rm.openings, detectedObjects: [], floorOutline: rm.floorOutline,
+                             source: rm.source, kind: rm.kind)
+        }
+    }
+
+    /// Stored frame -> the straightened frame `homeModel(for:)` draws in.
+    func displayPose(homeID: UUID) -> Pose2D {
+        HomeGeometry.straighteningPose(of: storedRooms(homeID: homeID))
     }
 
     /// Saved layouts, newest first.
@@ -233,7 +261,8 @@ final class RoomStore {
     /// Persist an edited layout as a NEW Version and make it current. Geometry
     /// comes from the editor in the STRAIGHTENED display frame (matching
     /// `layout(for:)`) and is converted back to the raw home frame so the stored
-    /// snapshot stays consistent with every other room.
+    /// snapshot stays consistent with every other room. Rooms sharing a wall that
+    /// moved follow it, each in a new version of its own.
     @discardableResult
     func saveEditedRoom(id: UUID, editedDisplayRoom: RoomModel,
                         furniture: [PlacedFurniture] = [], label: String? = nil) -> Bool {
@@ -262,29 +291,73 @@ final class RoomStore {
         let version = Version(label: trimmed.isEmpty ? nextVersionLabel(in: room) : trimmed,
                               payload: payload)
         version.room = room
-        let previousCurrent = room.currentVersion
-        room.versions.append(version)
-        room.currentVersion = version
         modelContext.insert(version)
+        return makeCurrent(version, in: room)
+    }
 
-        do {
-            try modelContext.save()
-        } catch {
-            room.versions.removeAll { $0.id == version.id }
-            room.currentVersion = previousCurrent
+    /// Switch `room` to `version`, bring the rooms around it along, and save it
+    /// all in one go. On failure every room is back on the version it had.
+    private func makeCurrent(_ version: Version, in room: Room, alongside extra: () -> Void = {}) -> Bool {
+        let before = (room.home?.rooms ?? [room]).map { ($0, $0.currentVersion, $0.versions) }
+        let old = room.currentVersion?.snapshot?.room
+        if !room.versions.contains(where: { $0.id == version.id }) { room.versions.append(version) }
+        room.currentVersion = version
+        var notice: NeighbourNotice?
+        if let old, let new = version.snapshot?.room {
+            notice = moveSharedWalls(around: room, from: old, to: new)
+        }
+        extra()
+        guard commit() else {
+            for (room, current, versions) in before {
+                room.versions = versions
+                room.currentVersion = current
+            }
             modelContext.rollback()
+            refresh()
             return false
         }
-        refresh()
+        neighbourNotice = notice
         return true
     }
+
+    /// Give each room whose shared wall moved a layout that fits. Going back to
+    /// an earlier position reuses the version saved there instead of piling up copies.
+    private func moveSharedWalls(around room: Room, from old: RoomModel, to new: RoomModel) -> NeighbourNotice? {
+        let others = (room.home?.rooms ?? []).filter { $0.id != room.id }.sorted { $0.sortIndex < $1.sortIndex }
+        let outcome = SharedWalls.follow(from: old, to: new, neighbours: others.compactMap { other in
+            other.currentVersion?.snapshot.map { (other.id, $0.room) }
+        })
+        var notice = NeighbourNotice(roomID: room.id, updated: [], blocked: [])
+        for other in others {
+            if outcome.blocked.contains(other.id) { notice.blocked.append(other.name) }
+            guard let moved = outcome.updated[other.id], var snapshot = other.currentVersion?.snapshot else { continue }
+            snapshot.room = moved
+            snapshot.renders = []        // they show the wall where it used to be
+            if let same = other.versionsNewestFirst.first(where: { $0.snapshot?.hasSameLayout(as: snapshot) ?? false }) {
+                other.currentVersion = same
+            } else {
+                guard let payload = try? JSONEncoder().encode(snapshot) else {
+                    notice.blocked.append(other.name)
+                    continue
+                }
+                let version = Version(label: nextVersionLabel(in: other), payload: payload)
+                version.room = other
+                modelContext.insert(version)
+                other.versions.append(version)
+                other.currentVersion = version
+            }
+            notice.updated.append(other.name)
+        }
+        return notice.updated.isEmpty && notice.blocked.isEmpty ? nil : notice
+    }
+
+    func clearNeighbourNotice() { neighbourNotice = nil }
 
     @discardableResult
     func activateVersion(roomID: UUID, versionID: UUID) -> Bool {
         guard let room = room(with: roomID),
               let version = room.versions.first(where: { $0.id == versionID }) else { return false }
-        room.currentVersion = version
-        return commit()
+        return makeCurrent(version, in: room)
     }
 
     func renameVersion(roomID: UUID, versionID: UUID, to name: String) {
@@ -302,12 +375,17 @@ final class RoomStore {
         guard let room = room(with: roomID), room.versions.count > 1,
               let version = room.versions.first(where: { $0.id == versionID }) else { return false }
         let renderFiles = version.snapshot?.renders.map(\.relativePath) ?? []
-        if room.currentVersion?.id == versionID {
-            room.currentVersion = room.versionsNewestFirst.first { $0.id != versionID }
+        let remove = {
+            room.versions.removeAll { $0.id == versionID }
+            self.modelContext.delete(version)
         }
-        room.versions.removeAll { $0.id == versionID }
-        modelContext.delete(version)
-        guard commit() else { return false }
+        if room.currentVersion?.id == versionID,
+           let fallback = room.versionsNewestFirst.first(where: { $0.id != versionID }) {
+            guard makeCurrent(fallback, in: room, alongside: remove) else { return false }
+        } else {
+            remove()
+            guard commit() else { return false }
+        }
         renderFiles.forEach(removeRenderFile)
         return true
     }
@@ -421,6 +499,9 @@ final class RoomStore {
         do { try modelContext.save() } catch { modelContext.rollback(); return }
         paths.forEach { removeModelFile($0) }   // remove files only after the delete commits
         renderFiles.forEach(removeRenderFile)
+        if let link = ScanLibrary.remove(for: id), let client = ServerClient.current() {
+            Task { try? await client.delete(link.scanID) }      // the pictures on the server too
+        }
         refresh()
     }
 

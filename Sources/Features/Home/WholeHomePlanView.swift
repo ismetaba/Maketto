@@ -17,6 +17,8 @@ struct WholeHomePlanView: View {
     /// non-interactive plan is a calm static thumbnail.
     var interactive: Bool = true
     var selectedRoomID: UUID?
+    /// The phone's place on the plan.
+    var marker: PlanMarker?
     /// External camera; when nil (thumbnails, previews) an internal one is used.
     var camera: PlanCamera?
     /// Split mode: a drag draws a divider line (no pan/zoom, no tap-select).
@@ -195,9 +197,10 @@ struct WholeHomePlanView: View {
         // Walls + openings drawn ONCE from the de-duplicated union, so a shared
         // wall never doubles up into a crossing sliver.
         let ink = PlanInk(paper: cPaper, floor: .clear, wall: cWall, door: cDoor, window: cWindow)
+        let structure = PlanGeometry.structure(of: rooms)
         FloorPlanRenderer.drawStructure(
-            walls: PlanGeometry.dropOffAxisOutliers(PlanGeometry.deduped(rooms.flatMap(\.walls))),
-            openings: PlanGeometry.deduped(rooms.flatMap(\.openings)),
+            walls: PlanGeometry.dropOffAxisOutliers(structure.walls),
+            openings: structure.openings,
             centroid: HomeGeometry.bboxCenter(of: rooms),
             objects: [], into: context, t: t, ink: ink, showFurniture: false
         )
@@ -221,6 +224,7 @@ struct WholeHomePlanView: View {
                 drawLabel(context, room: room, tint: RoomPalette.tint(i), t: t)
             }
         }
+        marker?.draw(context, t: t)
     }
 
     private func drawLabel(_ context: GraphicsContext, room: RoomModel,

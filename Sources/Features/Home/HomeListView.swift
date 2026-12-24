@@ -10,6 +10,8 @@ struct HomeListView: View {
     @State private var renameTarget: HomeSummary?
     @State private var renameText = ""
     @State private var deleteTarget: HomeSummary?
+    @State private var chooseScan = false
+    @State private var showServer = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -29,6 +31,16 @@ struct HomeListView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showServer) { ServerSheet() }
+        .confirmationDialog("Nasıl taransın?", isPresented: $chooseScan, titleVisibility: .visible) {
+            Button("SLAM ile (Maketto sunucusu)") {
+                if ServerSettings.load() == nil { showServer = true } else { router.push(.scanSlam) }
+            }
+            Button("RoomPlan ile (yalnızca telefon)") { router.push(.scanHome) }
+            Button("Vazgeç", role: .cancel) {}
+        } message: {
+            Text("SLAM, haritayı kendi hattımızla bilgisayarınızda çıkarır. RoomPlan, Apple'ın hazır taramasıdır.")
+        }
         .renameAlert("Evi Yeniden Adlandır", placeholder: "Ev adı",
                      isPresented: renamePresented, text: $renameText) {
             if let target = renameTarget { store.renameHome(id: target.id, to: renameText) }
@@ -65,6 +77,7 @@ struct HomeListView: View {
                 Text("Evlerim").font(.display(34)).foregroundStyle(Brand.textPrimary)
             }
             Spacer()
+            CircleIconButton("desktopcomputer", accessibilityLabel: "Sunucu ayarları") { showServer = true }
             MakettoLogo(size: 40)
         }
         .padding(.horizontal, 22)
@@ -129,7 +142,7 @@ struct HomeListView: View {
                 .padding(.horizontal, 34)
                 .padding(.top, 28)
 
-                Button { router.push(.scanHome) } label: {
+                Button { chooseScan = true } label: {
                     Label("Evi Tara", systemImage: "viewfinder")
                 }
                 .buttonStyle(ClayButtonStyle()).padding(.top, 28)
@@ -160,7 +173,7 @@ struct HomeListView: View {
     }
 
     private var scanBar: some View {
-        Button { router.push(.scanHome) } label: {
+        Button { chooseScan = true } label: {
             Label("Evi Tara", systemImage: "viewfinder")
         }
         .buttonStyle(ClayButtonStyle())

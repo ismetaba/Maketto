@@ -39,6 +39,14 @@ struct RoomDetailView: View {
                 ContentUnavailableView("Oda bulunamadı", systemImage: "exclamationmark.triangle")
             }
         }
+        .task(id: NoticeTiming(notice: store.neighbourNotice, covered: showVersions)) {
+            // The countdown starts once nothing covers the banner.
+            guard let notice = store.neighbourNotice, notice.roomID == roomID, !showVersions else { return }
+            AccessibilityNotification.Announcement(noticeLines(notice).joined(separator: " ")).post()
+            try? await Task.sleep(for: .seconds(notice.blocked.isEmpty ? 5 : 9))
+            if !Task.isCancelled { withAnimation(.maketto) { store.clearNeighbourNotice() } }
+        }
+        .onDisappear { store.clearNeighbourNotice() }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         .sheet(isPresented: $showRender) { RenderSheet(roomID: roomID) }
@@ -97,6 +105,9 @@ struct RoomDetailView: View {
 
             VStack(spacing: 0) {
                 topBar(layout)
+                if !isEditing, let notice = store.neighbourNotice, notice.roomID == roomID {
+                    neighbourBanner(notice)
+                }
                 // Controls live in the free region between the bars so they
                 // can never collide with the docks or the FAB.
                 Spacer()
@@ -162,6 +173,38 @@ struct RoomDetailView: View {
         }
     }
 
+    // MARK: - Shared wall notice
+
+    private struct NoticeTiming: Equatable { let notice: NeighbourNotice?; let covered: Bool }
+
+    private func noticeLines(_ notice: NeighbourNotice) -> [String] {
+        var lines: [String] = []
+        if !notice.updated.isEmpty {
+            lines.append("Ortak duvar taşındı. Güncellenen: \(notice.updated.joined(separator: ", ")).")
+        }
+        if !notice.blocked.isEmpty {
+            lines.append("Yer kalmadığı için güncellenmedi: \(notice.blocked.joined(separator: ", ")).")
+        }
+        return lines
+    }
+
+    private func neighbourBanner(_ notice: NeighbourNotice) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: notice.blocked.isEmpty ? "rectangle.split.2x1" : "exclamationmark.triangle.fill")
+                .foregroundStyle(Brand.clay)
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(noticeLines(notice), id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
+            }
+            .foregroundStyle(Brand.textPrimary)
+        }
+        .font(.system(size: 13.5, weight: .semibold))
+        .padding(.horizontal, 16).padding(.vertical, 11)
+        .glassPanel(cornerRadius: 20)
+        .padding(.horizontal, 14).padding(.top, 8)
+        .transition(.opacity)
+        .accessibilityElement(children: .combine)
+    }
+
     // MARK: - Top bar
 
     private func topBar(_ layout: VersionSnapshot) -> some View {
@@ -196,6 +239,10 @@ struct RoomDetailView: View {
                         ShareLink(item: RoomExport(room: room, furniture: layout.furniture),
                                   preview: SharePreview("\(room.name).json")) {
                             Label("Planı Dışa Aktar (JSON)", systemImage: "square.and.arrow.up")
+                        }
+                        ShareLink(item: PlanImage(title: room.name, rooms: [room], furniture: layout.furniture),
+                                  preview: SharePreview("\(room.name).png")) {
+                            Label("Planı Dışa Aktar (PNG)", systemImage: "photo")
                         }
                     } label: {
                         CircleIcon(systemName: "ellipsis")
@@ -303,7 +350,7 @@ struct RoomDetailView: View {
     private var editPanel: some View {
         if editTool == .furnish, let item = editable?.selectedFurniture {
             furniturePanel(item)
-        } else if editTool == .move, let wall = editable?.selectedWall {
+        } else if editTool == .move || editTool == .draw, let wall = editable?.selectedWall {
             wallPanel(wall)
         } else {
             editHint
@@ -388,6 +435,7 @@ struct RoomDetailView: View {
         let text: String
         switch editTool {
         case .move: text = "Köşeyi ya da duvarı sürükleyin, ölçü için dokunun"
+        case .draw: text = "Yeni duvar için parmağınızı sürükleyin"
         case .furnish: text = "Eşyayı sürükleyin, seçenekler için dokunun"
         case .delete: text = "Silmek için bir eşyaya ya da duvara dokunun"
         }
@@ -412,6 +460,7 @@ struct RoomDetailView: View {
     private var editDock: some View {
         HStack(spacing: 2) {
             toolButton(.move, icon: "square.dashed", label: "Duvar")
+            toolButton(.draw, icon: "pencil.line", label: "Çiz")
             toolButton(.furnish, icon: "sofa", label: "Eşya")
             toolButton(.delete, icon: "trash", label: "Sil")
             Rectangle().fill(Brand.hairline).frame(width: 1, height: 22).padding(.horizontal, 2)
@@ -435,11 +484,14 @@ struct RoomDetailView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: icon).font(.system(size: 13, weight: .bold))
-                Text(label).font(.system(size: 13, weight: .bold))
+                if on { Text(label).font(.system(size: 13, weight: .bold)) }
             }
             .foregroundStyle(on ? .white : Brand.textSecondary)
             .padding(.vertical, 8).padding(.horizontal, 11)
             .background { if on { Capsule().fill(tool == .delete ? Brand.clay : Brand.evergreen) } }
+            .contentShape(Capsule())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
         }
         .buttonStyle(.plain)
     }

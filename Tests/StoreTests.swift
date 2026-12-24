@@ -19,6 +19,14 @@ final class StoreTests: XCTestCase {
         roomID = try XCTUnwrap(store.homeModel(for: homeID)?.rooms.first?.id)
     }
 
+    /// A tap on the plan answers with the id the room's card, chip and stored row go by.
+    func testPlanNamesRoomsByTheirStoredID() throws {
+        let homeID = try XCTUnwrap(store.addSampleHome())
+        let home = try XCTUnwrap(store.homeModel(for: homeID))
+        XCTAssertEqual(home.roomsInHomeFrame.map(\.id), home.orderedRooms.map(\.id))
+        XCTAssertEqual(home.roomsInHomeFrame.map(\.id), store.storedRooms(homeID: homeID).map(\.id))
+    }
+
     private func edit(_ change: (EditableRoom) -> Void) throws {
         let layout = try XCTUnwrap(store.layout(for: roomID))
         let e = EditableRoom(layout.room, furniture: layout.furniture)

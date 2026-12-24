@@ -31,6 +31,19 @@ struct VersionSnapshot: Codable, Hashable, Sendable {
     }
 
     static let currentSchemaVersion = 1
+
+    /// Same walls, openings and furniture, give or take a millimeter of rounding.
+    func hasSameLayout(as other: VersionSnapshot) -> Bool {
+        room.walls.count == other.room.walls.count
+            && room.openings.count == other.room.openings.count
+            && furniture == other.furniture
+            && zip(room.walls, other.room.walls).allSatisfy {
+                $0.id == $1.id && $0.start.distance(to: $1.start) < 1e-3 && $0.end.distance(to: $1.end) < 1e-3
+            }
+            && zip(room.openings, other.room.openings).allSatisfy {
+                $0.id == $1.id && abs($0.offset - $1.offset) < 1e-3
+            }
+    }
 }
 
 /// Reference to a generated render image stored on disk (Gemini milestone).
