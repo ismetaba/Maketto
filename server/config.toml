@@ -1,0 +1,6 @@
+# Google retires gemini-2.5-flash-image on 15 March 2027, and it needs a key
+# with billing switched on. When a key cannot use it the server says so: put
+# another image model's id here (Google's list of them is at
+# https://ai.google.dev/gemini-api/docs/models) and start the server again.
+image_model = "gemini-2.5-flash-image"
+max_frames = 1500
