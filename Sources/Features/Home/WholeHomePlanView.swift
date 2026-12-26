@@ -21,6 +21,10 @@ struct WholeHomePlanView: View {
     var marker: PlanMarker?
     /// External camera; when nil (thumbnails, previews) an internal one is used.
     var camera: PlanCamera?
+    /// The part of this view to fit the plan into, in the view's own
+    /// coordinates: what the screen's floating controls leave free. Nil fits
+    /// the whole view.
+    var fitRegion: CGRect?
     /// Split mode: a drag draws a divider line (no pan/zoom, no tap-select).
     var splitMode: Bool = false
     /// Called with the tapped room, or nil when empty paper was tapped.
@@ -29,6 +33,7 @@ struct WholeHomePlanView: View {
     var onSplitLine: ((Point2D, Point2D) -> Void)?
 
     @State private var fallbackCamera = PlanCamera()
+    @State private var labels = LabelCache()
     @GestureState private var pinch: CGFloat = 1
     @GestureState private var dragLive: CGSize = .zero
     @GestureState private var splitStroke: SplitStroke?
@@ -122,8 +127,14 @@ struct WholeHomePlanView: View {
     /// — one definition of the fit frame so drawing, tap hit-testing and split
     /// strokes can never drift apart.
     private func planTransform(in size: CGSize, zoom: CGFloat, pan: CGSize) -> PlanGeometry.Transform? {
-        PlanGeometry.fit(rooms, in: size, padding: 28, maxScale: 120)?
-            .composed(in: size, zoom: zoom, pan: pan)
+        guard let region = fitRegion else {
+            return PlanGeometry.fit(rooms, in: size, padding: 28, maxScale: 120)?
+                .composed(in: size, zoom: zoom, pan: pan)
+        }
+        // The region already stands clear of the controls, so it needs less
+        // margin; zooming turns about its middle, where the plan is.
+        return PlanGeometry.fit(rooms, in: region, padding: 14, maxScale: 120)?
+            .composed(about: CGPoint(x: region.midX, y: region.midY), zoom: zoom, pan: pan)
     }
 
     @ViewBuilder
@@ -220,36 +231,122 @@ struct WholeHomePlanView: View {
         // Labels last, so neighbouring fills never cover text (skipped on
         // static thumbnails, where they'd be unreadably small anyway).
         if interactive {
+            let layout = labels.layout(for: rooms, furniture: furniture)
             for (i, room) in rooms.enumerated() {
-                drawLabel(context, room: room, tint: RoomPalette.tint(i), t: t)
+                drawLabel(context, room: room, tint: RoomPalette.tint(i), layout: layout, t: t)
             }
         }
         marker?.draw(context, t: t)
     }
 
-    private func drawLabel(_ context: GraphicsContext, room: RoomModel,
-                           tint: RoomTint, t: PlanGeometry.Transform) {
-        guard let centroid = PlanGeometry.roomCenter(room) else { return }
+    /// A room's name and area at the clearest spot of its floor, in the fullest
+    /// form that touches nothing drawn there — no wall, door swing or furniture:
+    /// the area large, then small, then left out, and only then the name small.
+    /// A name of several words may put them one above the other, and a small
+    /// name may run upwards, which suits a narrow room. Where the bare floor
+    /// has no room for it the small name goes on a piece of furniture, inside
+    /// its outline. A room with no room even there goes unnamed: its chip below
+    /// the plan still names it. In this order the name never grows, and the
+    /// area never comes back, as the map zooms out, and no label ever lies
+    /// across a line.
+    private func drawLabel(_ context: GraphicsContext, room: RoomModel, tint: RoomTint,
+                           layout: PlanGeometry.LabelLayout, t: PlanGeometry.Transform) {
+        // The room's shorter side on screen: an area line wants a room of some
+        // size, however clear the spot.
         let extent = (PlanGeometry.worldBounds(room).map { min($0.width, $0.height) } ?? 0) * t.scale
-        guard extent >= 26 else { return }   // too small at this zoom — keep the map calm
-        let center = t.apply(centroid)
 
-        let nameText = context.resolve(
-            Text(room.name.uppercased(with: MeasurementFormat.locale))
-                .font(.system(size: 11, weight: .bold))
-                .foregroundColor(tint.accent)
-        )
-        if extent < 54 {
-            context.draw(nameText, at: center, anchor: .center)
-            return
+        typealias Line = (text: GraphicsContext.ResolvedText, size: CGSize)
+        func line(_ text: Text) -> Line {
+            let resolved = context.resolve(text)
+            return (resolved, resolved.measure(in: CGSize(width: 2000, height: 200)))
         }
-        context.draw(nameText, at: CGPoint(x: center.x, y: center.y - 12), anchor: .center)
-        let areaText = context.resolve(
-            Text(MeasurementFormat.squareMeters(PlanGeometry.area(of: room)))
-                .font(.display(22))
-                .foregroundColor(Brand.textPrimary)
-        )
-        context.draw(areaText, at: CGPoint(x: center.x, y: center.y + 10), anchor: .center)
+        let title = room.name.uppercased(with: MeasurementFormat.locale)
+        let words = title.split(separator: " ").map(String.init)
+        /// The name on one line, or a word to a line.
+        func name(_ size: CGFloat, stacked: Bool = false) -> [Line] {
+            (stacked ? words : [title]).map {
+                line(Text($0).font(.system(size: size, weight: .bold)).foregroundColor(tint.accent))
+            }
+        }
+        func area(_ size: CGFloat) -> Line {
+            line(Text(MeasurementFormat.squareMeters(PlanGeometry.area(of: room)))
+                .font(.display(size)).foregroundColor(Brand.textPrimary))
+        }
+        func block(_ lines: [Line]) -> CGSize {
+            CGSize(width: lines.map { $0.size.width }.max() ?? 0,
+                   height: lines.reduce(0) { $0 + $1.size.height })
+        }
+        /// The lines one under the other, centred on `p`; `upright` turns the
+        /// whole block to read upwards.
+        func draw(_ lines: [Line], at p: Point2D, upright: Bool = false) {
+            var turned = context
+            let centre = t.apply(p)
+            turned.translateBy(x: centre.x, y: centre.y)
+            if upright { turned.rotate(by: .degrees(-90)) }
+            var y = -block(lines).height / 2
+            for line in lines {
+                turned.draw(line.text, at: CGPoint(x: 0, y: y + line.size.height / 2), anchor: .center)
+                y += line.size.height
+            }
+        }
+
+        // A room whose walls never closed has no spot, and nothing to test:
+        // name and area in its middle, unless it is tiny at this zoom.
+        guard let spot = layout.spots[room.id] else {
+            guard extent >= 26, let middle = PlanGeometry.roomCenter(room) else { return }
+            return draw(name(11) + (extent >= 54 ? [area(22)] : []), at: middle)
+        }
+        /// Whether the lines, centred on `p`, touch nothing — with a little
+        /// air, most at the ends of the lines, where the letters come closest.
+        func fits(_ lines: [Line], at p: Point2D, upright: Bool = false, onFurniture: Bool = false) -> Bool {
+            let size = block(lines)
+            let along = Double((size.width / 2 + 3) / t.scale), across = Double((size.height / 2 + 1) / t.scale)
+            return layout.isFree(around: p, halfWidth: upright ? across : along,
+                                 halfHeight: upright ? along : across, onFurniture: onFurniture)
+        }
+
+        let stackings = words.count > 1 ? [false, true] : [false]
+        if extent >= 54 {
+            for areaSize in [22, 16] as [CGFloat] {
+                let areaLine = area(areaSize)
+                for stacked in stackings {
+                    let lines = name(11, stacked: stacked) + [areaLine]
+                    if fits(lines, at: spot) { return draw(lines, at: spot) }
+                }
+            }
+        }
+        for size in [11, 9] as [CGFloat] {
+            for stacked in stackings {
+                let lines = name(size, stacked: stacked)
+                if fits(lines, at: spot) { return draw(lines, at: spot) }
+            }
+        }
+        let small = name(9)
+        if let run = layout.uprightSpots[room.id], fits(small, at: run, upright: true) {
+            return draw(small, at: run, upright: true)
+        }
+        // No bare floor is large enough: on a piece of furniture.
+        guard let piece = layout.furnitureSpots[room.id] else { return }
+        for stacked in stackings {
+            let lines = name(9, stacked: stacked)
+            if fits(lines, at: piece, onFurniture: true) { return draw(lines, at: piece) }
+        }
+    }
+}
+
+@MainActor
+private final class LabelCache {
+    private var rooms: [RoomModel] = []
+    private var furniture: [PlacedFurniture] = []
+    private var layout = PlanGeometry.LabelLayout()
+
+    func layout(for rooms: [RoomModel], furniture: [PlacedFurniture]) -> PlanGeometry.LabelLayout {
+        if rooms != self.rooms || furniture != self.furniture {
+            self.rooms = rooms
+            self.furniture = furniture
+            layout = PlanGeometry.labelLayout(for: rooms, furniture: furniture)
+        }
+        return layout
     }
 }
 

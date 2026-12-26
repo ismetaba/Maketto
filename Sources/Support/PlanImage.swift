@@ -56,6 +56,8 @@ private struct PlanSheet: View {
         FloorPlanRenderer.drawStructure(walls: structure.walls, openings: structure.openings,
                                         centroid: HomeGeometry.bboxCenter(of: plan.rooms),
                                         objects: [], into: context, t: t, ink: ink, showFurniture: false)
+        // Room names go where the floor is clearest, off the furniture and its names.
+        let labels = PlanGeometry.labelLayout(for: plan.rooms, furniture: plan.furniture)
         for room in plan.rooms {
             let centre = PlanGeometry.centroid(room)
             for wall in room.walls where t.points(wall.length) > 34 {
@@ -74,7 +76,7 @@ private struct PlanSheet: View {
                 context.draw(Text(d.text).font(.system(size: 13, weight: .bold)).foregroundColor(Brand.evergreen),
                              at: CGPoint(x: mid.x + side.dx * gap, y: mid.y + side.dy * gap))
             }
-            if plan.rooms.count > 1, let c = PlanGeometry.roomCenter(room) {
+            if plan.rooms.count > 1, let c = labels.spots[room.id] ?? PlanGeometry.roomCenter(room) {
                 context.draw(Text(room.name).font(.system(size: 17, weight: .bold)).foregroundColor(Brand.evergreen), at: t.apply(c))
             }
         }

@@ -14,6 +14,14 @@ struct HomeDetailView: View {
     @State private var pickRenderRoom = false
     @State private var renderRoom: PlacedRoom?
 
+    /// Where the plan and the controls floating over it sit on screen, so the
+    /// plan is fitted into the part of the screen those leave free.
+    @State private var planFrame = CGRect.zero
+    @State private var topBarFrame = CGRect.zero
+    @State private var controlsFrame = CGRect.zero
+    @State private var fabFrame = CGRect.zero
+    @State private var chipsFrame = CGRect.zero
+
     @State private var renamingRoom: PlacedRoom?
     @State private var renamingHome = false
     @State private var renameText = ""
@@ -73,17 +81,24 @@ struct HomeDetailView: View {
                         rooms: home.roomsInHomeFrame,
                         furniture: home.furnitureInHomeFrame,
                         selectedRoomID: selectedRoomID,
-                        camera: camera
+                        camera: camera,
+                        // Between the bars and left of the buttons docked on
+                        // the right, so none of them sits on top of the plan.
+                        fitRegion: PlanChrome.freeRegion(plan: planFrame, top: topBarFrame,
+                                                         bottom: chipsFrame,
+                                                         trailing: [controlsFrame, fabFrame])
                     ) { id in
                         withAnimation(.maketto) { selectedRoomID = id }
                         if id != nil { Haptics.selection() }
                     }
+                    .trackFrame($planFrame)
                 }
             }
             .ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar(home)
+                    .trackFrame($topBarFrame)
                 // The controls live in the free region BETWEEN the bars, so
                 // they can never collide with the card/chips on short screens.
                 Spacer()
@@ -107,6 +122,7 @@ struct HomeDetailView: View {
                             }
                             if !show3D { MapControlStack(camera: camera) }
                         }
+                        .trackFrame($controlsFrame)
                         .padding(.trailing, 12)
                     }
                 bottomStack(home)
@@ -179,6 +195,7 @@ struct HomeDetailView: View {
                         pickRenderRoom = true
                     }
                 }
+                .trackFrame($fabFrame)
             }
             .padding(.horizontal, 18)
 
@@ -198,6 +215,7 @@ struct HomeDetailView: View {
             ) { id in
                 withAnimation(.maketto) { selectedRoomID = id }
             }
+            .trackFrame($chipsFrame)
         }
         .padding(.bottom, 12)
     }

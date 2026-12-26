@@ -405,6 +405,16 @@ enum PlanGeometry {
         return fit(bounds: bbox, in: size, padding: padding, maxScale: maxScale)
     }
 
+    /// The same, into one part of the view: the region that controls floating
+    /// over the plan leave free.
+    static func fit(_ rooms: [RoomModel], in region: CGRect,
+                    padding: CGFloat = 28, maxScale: CGFloat = 120) -> Transform? {
+        guard var t = fit(rooms, in: region.size, padding: padding, maxScale: maxScale) else { return nil }
+        t.offset.x += region.minX
+        t.offset.y += region.minY
+        return t
+    }
+
     /// Floor area (m²) via shoelace over the room's floor polygon, falling back to
     /// the wall bounding-box area when the walls don't form a closed loop.
     static func area(of room: RoomModel) -> Double {
@@ -427,6 +437,231 @@ enum PlanGeometry {
         if let poly = floorPolygon(room), let c = polygonCentroid(poly) { return c }
         if let b = worldBounds(room) { return Point2D(x: Double(b.midX), z: Double(b.midY)) }
         return nil
+    }
+
+    // MARK: - Room labels (whole home)
+
+    /// A room's name over its area is about twice as wide as it is tall, so
+    /// free room sideways counts for half: the search below looks for free
+    /// space of this shape, width over height.
+    static let labelAspect = 2.0
+    /// A name alone, turned to read upwards in a narrow room, is about four
+    /// times as tall as it is wide.
+    static let uprightAspect = 4.0
+
+    /// What a room label on the whole-home plan must keep off, and the best
+    /// spots found for each room's label.
+    struct LabelLayout: Sendable {
+        /// The clearest point of each room's bare floor for a label written
+        /// across: away from walls, door swings and furniture. Every room with
+        /// a closed floor has one.
+        var spots: [UUID: Point2D] = [:]
+        /// The same for a name written upwards, which wants a long free run
+        /// rather than a wide one.
+        var uprightSpots: [UUID: Point2D] = [:]
+        /// The roomiest point on a piece of the room's furniture — for a name
+        /// that fits on no bare floor: on the bed, not across its outline.
+        var furnitureSpots: [UUID: Point2D] = [:]
+        /// Wall centre lines, each with half the wall's thickness.
+        fileprivate var lines: [(a: Point2D, b: Point2D, half: Double)] = []
+        /// Furniture outlines, then door swings.
+        fileprivate var solids: [[Point2D]] = []
+        /// How many of `solids` are furniture.
+        fileprivate var pieces = 0
+
+        /// Free space this deep (metres above and below a label's middle) is
+        /// more than any label needs; past it, nearness to the middle of the
+        /// room decides.
+        private static let enough = 1.0
+        /// How much free space a spot may give up for each metre it lies nearer
+        /// the middle of the room.
+        private static let pull = 0.05
+
+        init() {}
+
+        /// Whether a box centred on `p` — half sizes in metres — touches
+        /// nothing drawn: no wall (as thick as it is drawn), door swing or
+        /// piece of furniture. `onFurniture` lets it stand on a piece, so long
+        /// as it crosses no outline.
+        func isFree(around p: Point2D, halfWidth: Double, halfHeight: Double,
+                    onFurniture: Bool = false) -> Bool {
+            guard halfWidth > 0, halfHeight > 0 else { return false }
+            return wallReach(from: p, halfWidth, halfHeight, drawn: true) > 1
+                && solidReach(from: p, halfWidth, halfHeight, inside: onFurniture) > 1
+        }
+
+        /// How many times over a box of this shape, centred on `p`, could grow
+        /// before it touched a wall's centre line or the outline of a door
+        /// swing or a piece of furniture. Standing on one counts as 0, unless
+        /// `onFurniture` allows it.
+        func reach(from p: Point2D, halfWidth: Double, halfHeight: Double,
+                   onFurniture: Bool = false) -> Double {
+            guard halfWidth > 0, halfHeight > 0 else { return 0 }
+            return min(wallReach(from: p, halfWidth, halfHeight, drawn: false),
+                       solidReach(from: p, halfWidth, halfHeight, inside: onFurniture))
+        }
+
+        /// The same against the walls: their centre lines or, `drawn`, their
+        /// whole thickness. A box clears a thick wall exactly when the box
+        /// grown by half that thickness clears the wall's centre line.
+        private func wallReach(from p: Point2D, _ halfWidth: Double, _ halfHeight: Double,
+                               drawn: Bool) -> Double {
+            var best = Double.greatestFiniteMagnitude
+            for line in lines {
+                let half = drawn ? line.half : 0
+                best = min(best, Self.reach(from: p, to: line.a, line.b, halfWidth + half, halfHeight + half))
+            }
+            return best
+        }
+
+        /// The same against the outlines of door swings and furniture. A point
+        /// on one of them has no reach at all, unless `inside` allows it.
+        private func solidReach(from p: Point2D, _ halfWidth: Double, _ halfHeight: Double,
+                                inside: Bool) -> Double {
+            var best = Double.greatestFiniteMagnitude
+            for solid in solids {
+                if !inside, PlanGeometry.contains(solid, p) { return 0 }
+                for i in solid.indices {
+                    best = min(best, Self.reach(from: p, to: solid[i], solid[(i + 1) % solid.count],
+                                                halfWidth, halfHeight))
+                }
+            }
+            return best
+        }
+
+        private func isOnFurniture(_ p: Point2D) -> Bool {
+            solids.prefix(pieces).contains { PlanGeometry.contains($0, p) }
+        }
+
+        /// The part of this layout that lies in or beside `box`.
+        fileprivate func only(near box: CGRect) -> LabelLayout {
+            func isNear(_ points: [Point2D]) -> Bool {
+                PlanGeometry.bounds(of: points).map { $0.insetBy(dx: -0.01, dy: -0.01).intersects(box) } ?? false
+            }
+            var part = LabelLayout()
+            part.solids = solids.prefix(pieces).filter(isNear)
+            part.pieces = part.solids.count
+            part.solids += solids.dropFirst(pieces).filter(isNear)
+            part.lines = lines.filter { isNear([$0.a, $0.b]) }
+            return part
+        }
+
+        /// The same for one segment a–b. Counted in box-widths sideways and
+        /// box-heights up and down, the box is a unit square, and the answer is
+        /// the larger coordinate of the segment's nearest point. That is convex
+        /// along the segment, so its minimum sits at an end, or where one
+        /// coordinate changes sign or the two swap rank.
+        private static func reach(from p: Point2D, to a: Point2D, _ b: Point2D,
+                                  _ halfWidth: Double, _ halfHeight: Double) -> Double {
+            let ax = (a.x - p.x) / halfWidth, az = (a.z - p.z) / halfHeight
+            let bx = (b.x - p.x) / halfWidth, bz = (b.z - p.z) / halfHeight
+            let dx = bx - ax, dz = bz - az
+            func at(_ num: Double, _ den: Double) -> Double {
+                guard abs(den) > 1e-12 else { return .greatestFiniteMagnitude }
+                let t = num / den
+                guard t > 0, t < 1 else { return .greatestFiniteMagnitude }
+                return max(abs(ax + dx * t), abs(az + dz * t))
+            }
+            let ends = min(max(abs(ax), abs(az)), max(abs(bx), abs(bz)))
+            let signs = min(at(-ax, dx), at(-az, dz))
+            let ranks = min(at(az - ax, dx - dz), at(-(ax + az), dx + dz))
+            return min(ends, min(signs, ranks))
+        }
+
+        /// The point of `floor` with the most free space of this shape around
+        /// it, preferring the middle of the room among spots that are as good.
+        /// `onFurniture` looks on the room's furniture, not on its bare floor.
+        fileprivate func clearestPoint(in floor: [Point2D], halfWidth: Double, halfHeight: Double,
+                                       onFurniture: Bool = false) -> Point2D? {
+            guard let box = PlanGeometry.bounds(of: floor), box.width > 0, box.height > 0 else { return nil }
+            let centre = Point2D(x: Double(box.midX), z: Double(box.midY))
+            let middle = PlanGeometry.polygonCentroid(floor) ?? centre
+            // A grid through the centre: fine for small rooms, capped for large ones.
+            let step = max(0.1, Double(max(box.width, box.height)) / 32)
+            let nx = Int(Double(box.width) / 2 / step), nz = Int(Double(box.height) / 2 / step)
+
+            var best: (point: Point2D, score: Double)?
+            func consider(_ p: Point2D) {
+                guard PlanGeometry.contains(floor, p), !onFurniture || isOnFurniture(p) else { return }
+                // Room for a label of this shape first, and room all round as
+                // well, so the label sits in the middle of its pocket, not at
+                // its edge.
+                let shaped = min(reach(from: p, halfWidth: halfWidth, halfHeight: halfHeight,
+                                       onFurniture: onFurniture), Self.enough)
+                let round = shaped > 0
+                    ? min(reach(from: p, halfWidth: 1, halfHeight: 1, onFurniture: onFurniture), Self.enough)
+                    : 0
+                let score = shaped + 0.5 * round - Self.pull * p.distance(to: middle)
+                if let b = best, score <= b.score + 1e-9 { return }
+                best = (p, score)
+            }
+            consider(middle)
+            for i in -nx...nx {
+                for j in -nz...nz {
+                    consider(Point2D(x: centre.x + Double(i) * step, z: centre.z + Double(j) * step))
+                }
+            }
+            // Then closer in around the best of the grid, three times as fine
+            // each round, so the spot is the middle of its pocket to about a
+            // centimetre.
+            var fine = step
+            for _ in 0..<3 {
+                guard let around = best?.point else { break }
+                fine /= 3
+                for i in -1...1 {
+                    for j in -1...1 where i != 0 || j != 0 {
+                        consider(Point2D(x: around.x + Double(i) * fine, z: around.z + Double(j) * fine))
+                    }
+                }
+            }
+            return best?.point
+        }
+    }
+
+    /// Lays out the room labels of a whole-home plan: for each room, the point
+    /// of its floor with the most free space around it — away from walls, door
+    /// swings and furniture — so its name is not written across them; the same
+    /// for a name written upwards; and the roomiest point on its furniture.
+    /// Nothing here depends on zoom, so the spots stay put while the map is
+    /// pinched.
+    static func labelLayout(for rooms: [RoomModel], furniture: [PlacedFurniture] = []) -> LabelLayout {
+        // The same walls and door swings the plan draws.
+        let drawn = structure(of: rooms)
+        let walls = dropOffAxisOutliers(drawn.walls)
+        let home = HomeGeometry.bboxCenter(of: rooms)
+
+        var layout = LabelLayout()
+        layout.lines = walls.map { ($0.start, $0.end, $0.thickness / 2) }
+        // A rug lies flat under everything; a name on one reads fine.
+        layout.solids = furniture.filter { $0.kind != .rug }.map(\.footprint)
+        layout.pieces = layout.solids.count
+        for opening in drawn.openings where opening.type == .door {
+            guard let seg = openingSegment(opening, walls: walls, interiorReference: home) else { continue }
+            layout.solids.append(doorSwing(seg))
+        }
+        for room in rooms {
+            guard let floor = floorPolygon(room), let box = bounds(of: floor) else { continue }
+            // Only what stands in the room or right beside it can touch its
+            // label; leaving the rest out keeps a large home quick.
+            let near = layout.only(near: box.insetBy(dx: -1, dy: -1))
+            layout.spots[room.id] = near.clearestPoint(in: floor, halfWidth: labelAspect, halfHeight: 1)
+            layout.uprightSpots[room.id] = near.clearestPoint(in: floor, halfWidth: 1, halfHeight: uprightAspect)
+            layout.furnitureSpots[room.id] = near.clearestPoint(in: floor, halfWidth: labelAspect, halfHeight: 1,
+                                                                onFurniture: true)
+        }
+        return layout
+    }
+
+    /// The quarter circle a door leaf sweeps, as the plan draws it: hinged at
+    /// the gap's first end and opening into the home.
+    static func doorSwing(_ seg: OpeningSegment) -> [Point2D] {
+        let along = seg.end - seg.start
+        let into = seg.interiorNormal * along.length
+        let steps = 6
+        return [seg.start] + (0...steps).map { i -> Point2D in
+            let a = Double(i) / Double(steps) * .pi / 2
+            return seg.start + along * cos(a) + into * sin(a)
+        }
     }
 
     /// Furniture with a corner outside the room (it doesn't fit where it is).

@@ -57,19 +57,53 @@ final class PlanCamera {
 
 extension PlanGeometry.Transform {
     /// Compose this base fit with a user camera: zoom about the view centre,
-    /// then translate by the pan. The ONE place the composition law lives:
+    /// then translate by the pan.
+    func composed(in size: CGSize, zoom: CGFloat, pan: CGSize) -> PlanGeometry.Transform {
+        composed(about: CGPoint(x: size.width / 2, y: size.height / 2), zoom: zoom, pan: pan)
+    }
+
+    /// The same about any fixed point `c` — the middle of the free region when
+    /// controls cover part of the view. The ONE place the composition law lives:
     ///
     ///     offset' = c + (offset - c)·zoom + pan
     ///
-    /// (`PlanCamera.setZoom` relies on exactly this law to keep the view
-    /// centre fixed while button-zooming.)
-    func composed(in size: CGSize, zoom: CGFloat, pan: CGSize) -> PlanGeometry.Transform {
-        let c = CGPoint(x: size.width / 2, y: size.height / 2)
-        return PlanGeometry.Transform(
+    /// (`PlanCamera.setZoom` relies on exactly this law to keep whatever is
+    /// under `c` fixed while button-zooming.)
+    func composed(about c: CGPoint, zoom: CGFloat, pan: CGSize) -> PlanGeometry.Transform {
+        PlanGeometry.Transform(
             origin: origin,
             scale: scale * zoom,
             offset: CGPoint(x: c.x + (offset.x - c.x) * zoom + pan.width,
                             y: c.y + (offset.y - c.y) * zoom + pan.height)
         )
+    }
+}
+
+// MARK: - Fitting around floating controls
+
+enum PlanChrome {
+    /// The part of a full-screen plan that the controls floating over it leave
+    /// free: below the bar at the `top`, above the strip at the `bottom` and
+    /// left of everything docked on the `trailing` side. All frames share one
+    /// coordinate space; the answer is in the plan's own.
+    ///
+    /// Only the left edges of the trailing controls count, so one that moves up
+    /// or down (the round button, when a room card opens) never makes the plan
+    /// jump. Nil until everything has been measured, or when too little room is
+    /// left to be worth fitting into — the plan then uses its whole view.
+    static func freeRegion(plan: CGRect, top: CGRect, bottom: CGRect, trailing: [CGRect]) -> CGRect? {
+        guard !plan.isEmpty, !top.isEmpty, !bottom.isEmpty else { return nil }
+        let right = trailing.filter { !$0.isEmpty }.map(\.minX).min() ?? top.maxX
+        let free = CGRect(x: top.minX, y: top.maxY,
+                          width: right - top.minX, height: bottom.minY - top.maxY)
+        guard free.width >= 120, free.height >= 120 else { return nil }
+        return free.offsetBy(dx: -plan.minX, dy: -plan.minY)
+    }
+}
+
+extension View {
+    /// Keeps `frame` equal to this view's frame on screen.
+    func trackFrame(_ frame: Binding<CGRect>) -> some View {
+        onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame.wrappedValue = $0 }
     }
 }
